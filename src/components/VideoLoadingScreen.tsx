@@ -7,14 +7,6 @@ interface VideoLoadingScreenProps {
   durationMs?: number;
 }
 
-const STAGES = [
-  'Initializing Coastal Open World...',
-  'Loading Roads, Bridges & Skyscrapers...',
-  'Spawning 27 Vehicles, Bus, Jeep, Auto & Cycles...',
-  'Syncing Weather, Sakura Grove & Aurora...',
-  'Ready to Enter BITTU WORLD!',
-];
-
 export function VideoLoadingScreen({ onComplete, durationMs = 5000 }: VideoLoadingScreenProps) {
   const [pct, setPct] = useState(0);
   const [muted, setMuted] = useState(true);
@@ -46,12 +38,9 @@ export function VideoLoadingScreen({ onComplete, durationMs = 5000 }: VideoLoadi
     return () => window.clearInterval(timer);
   }, [durationMs]);
 
-  const stageLabel =
-    pct < 22 ? STAGES[0] : pct < 48 ? STAGES[1] : pct < 74 ? STAGES[2] : pct < 96 ? STAGES[3] : STAGES[4];
-
   return (
     <div className="fixed inset-0 z-[70] flex flex-col justify-between overflow-hidden bg-[#040b18]">
-      {/* Full-Width Full-Viewport Uploaded Loading Video */}
+      {/* Full-Width Full-Viewport Loading Video */}
       <video
         ref={videoRef}
         src="/loading-intro.mp4"
@@ -63,16 +52,16 @@ export function VideoLoadingScreen({ onComplete, durationMs = 5000 }: VideoLoadi
         className="absolute inset-0 h-full w-full object-cover"
       />
 
-      {/* Cinematic Top & Bottom Readability Vignette */}
+      {/* Subtle Cinematic Vignette */}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'linear-gradient(180deg, rgba(4,11,24,0.58) 0%, rgba(4,11,24,0.12) 38%, rgba(4,11,24,0.22) 66%, rgba(4,11,24,0.92) 100%)',
+            'linear-gradient(180deg, rgba(4,11,24,0.45) 0%, rgba(4,11,24,0.12) 40%, rgba(4,11,24,0.22) 68%, rgba(4,11,24,0.88) 100%)',
         }}
       />
 
-      {/* Top Controls: Brand + Sound + Skip */}
+      {/* Top Bar: Minimal Logo + Sound & Skip */}
       <div className="relative z-10 flex items-center justify-between px-4 py-4 sm:px-8">
         <BittuLogo compact />
         <div className="flex items-center gap-2">
@@ -83,39 +72,43 @@ export function VideoLoadingScreen({ onComplete, durationMs = 5000 }: VideoLoadi
               setMuted(next);
               if (videoRef.current) videoRef.current.muted = next;
             }}
-            className="gta-glass flex items-center gap-1.5 rounded-full border border-white/20 px-3 py-1.5 text-[11px] font-bold text-white hover:border-[#48D8FF]"
+            aria-label={muted ? 'Unmute' : 'Mute'}
+            className="gta-glass flex h-9 w-9 items-center justify-center rounded-full border border-white/20 text-white hover:border-[#48D8FF]"
           >
-            {muted ? <VolumeX className="h-3.5 w-3.5 text-rose-300" /> : <Volume2 className="h-3.5 w-3.5 text-[#48D8FF]" />}
-            {muted ? 'SOUND OFF' : 'SOUND ON'}
+            {muted ? <VolumeX className="h-4 w-4 text-rose-300" /> : <Volume2 className="h-4 w-4 text-[#48D8FF]" />}
           </button>
           <button
             type="button"
             onClick={finish}
-            className="gta-glass flex items-center gap-1.5 rounded-full border border-[#48D8FF]/50 px-3.5 py-1.5 text-[11px] font-extrabold text-[#48D8FF] hover:bg-[#48D8FF] hover:text-[#071426]"
+            className="gta-glass flex items-center gap-1.5 rounded-full border border-[#48D8FF]/55 px-3.5 py-1.5 text-[11px] font-extrabold text-[#48D8FF] hover:bg-[#48D8FF] hover:text-[#071426]"
           >
             SKIP <FastForward className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
-      {/* Bottom 0% -> 100% AAA Progress Bar */}
+      {/* Bottom Clean Cinematic Welcome Title + 0% -> 100% Bar */}
       <div className="relative z-10 w-full px-5 pb-7 sm:px-12 sm:pb-10">
-        <div className="mb-2 flex items-end justify-between gap-3">
+        <div className="bittu-rise mb-3 flex items-end justify-between gap-4">
           <div>
-            <p className="font-display text-lg font-bold tracking-wider text-white sm:text-2xl">
-              {stageLabel}
+            <p className="text-[11px] font-extrabold uppercase tracking-[0.38em] text-[#48D8FF] drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)] sm:text-xs">
+              WELCOME TO
             </p>
-            <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-[#48D8FF]">
-              BITTU WORLD • OPEN WORLD CITY
-            </p>
+            <h1
+              className="font-display text-4xl font-black tracking-wider text-white sm:text-6xl"
+              style={{
+                textShadow: '0 6px 28px rgba(0,0,0,0.85), 0 0 24px rgba(72,216,255,0.45)',
+              }}
+            >
+              BITTU <span className="bg-gradient-to-r from-[#48D8FF] to-[#00C875] bg-clip-text text-transparent">WORLD</span>
+            </h1>
           </div>
-          <span className="font-display text-3xl font-bold tabular-nums text-[#00C875] sm:text-5xl">
+          <span className="font-display text-3xl font-bold tabular-nums text-[#00C875] drop-shadow-[0_4px_16px_rgba(0,0,0,0.85)] sm:text-5xl">
             {pct}%
           </span>
         </div>
 
-        {/* Full-Width Glowing Progress Bar */}
-        <div className="h-3 w-full overflow-hidden rounded-full border border-white/20 bg-slate-950/80 p-0.5 shadow-[0_0_24px_rgba(72,216,255,0.28)]">
+        <div className="h-2.5 w-full overflow-hidden rounded-full border border-white/20 bg-slate-950/75 p-0.5 shadow-[0_0_24px_rgba(72,216,255,0.3)]">
           <div
             className="h-full rounded-full bg-gradient-to-r from-[#287BFF] via-[#48D8FF] to-[#00C875] transition-[width] duration-75"
             style={{ width: `${pct}%` }}
