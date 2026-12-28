@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CharacterSpec } from '@/types/world';
 import { createHawaiianShirtTex } from '@/game/textures/cityTextures';
 
-export type CharacterAnimState = 'idle' | 'walk' | 'run' | 'sprint' | 'jump' | 'enter' | 'exit' | 'sit' | 'dance' | 'talk';
+export type CharacterAnimState = 'idle' | 'walk' | 'run' | 'sprint' | 'jump' | 'enter' | 'exit' | 'sit' | 'ride' | 'drive' | 'dance' | 'talk';
 
 export interface PlayerRig {
   root: THREE.Group;
@@ -210,10 +210,11 @@ export function buildCharacterModel(spec: CharacterSpec, isNpc = false): PlayerR
     head.add(ear);
   });
 
-  // Realistic Eyes (white sclera, colored iris, dark pupil, brow ridge)
+  // Realistic Eyes (white sclera, colored iris, dark pupil, brow ridge) + eyelid blink group!
   const scleraMat = new THREE.MeshBasicMaterial({ color: '#f8fafc' });
   const irisMat = new THREE.MeshBasicMaterial({ color: '#3b4d3e' });
   const pupilMat = new THREE.MeshBasicMaterial({ color: '#0b0e14' });
+  const eyeGroups: THREE.Group[] = [];
   const showSunglasses = isNpc && spec.id.charCodeAt(spec.id.length - 1) % 3 === 0;
   if (showSunglasses) {
     const frameMat = new THREE.MeshStandardMaterial({ color: '#09090b', roughness: 0.12, metalness: 0.85 });
@@ -227,16 +228,19 @@ export function buildCharacterModel(spec: CharacterSpec, isNpc = false): PlayerR
     });
   } else {
     [-1, 1].forEach((s) => {
+      const eg = new THREE.Group();
+      eg.position.set(s * 0.052, 0.028, -0.143);
       const scl = new THREE.Mesh(new THREE.SphereGeometry(0.025, 10, 8), scleraMat);
       scl.scale.set(1.15, 0.72, 0.45);
-      scl.position.set(s * 0.052, 0.028, -0.143);
-      head.add(scl);
+      eg.add(scl);
       const iris = new THREE.Mesh(new THREE.SphereGeometry(0.015, 8, 8), irisMat);
-      iris.position.set(s * 0.052, 0.028, -0.153);
-      head.add(iris);
+      iris.position.set(0, 0, -0.01);
+      eg.add(iris);
       const pup = new THREE.Mesh(new THREE.SphereGeometry(0.008, 8, 8), pupilMat);
-      pup.position.set(s * 0.052, 0.028, -0.16);
-      head.add(pup);
+      pup.position.set(0, 0, -0.017);
+      eg.add(pup);
+      head.add(eg);
+      eyeGroups.push(eg);
       const brow = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.013, 0.016), hairMat);
       brow.position.set(s * 0.052, 0.068, -0.148);
       brow.rotation.z = s * -0.06;
@@ -322,13 +326,25 @@ export function buildCharacterModel(spec: CharacterSpec, isNpc = false): PlayerR
       elbow.add(watch);
     }
 
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), skinMat);
-    hand.scale.set(0.85, 1.15, 0.72);
-    hand.position.y = -0.28;
-    elbow.add(hand);
+    // Anatomically correct sculpted hand: palm + properly oriented inward thumb + fingers!
+    // Facing -Z: character's LEFT is -X (side = -1), thumb points toward +X (inward);
+    // character's RIGHT is +X (side = +1), thumb points toward -X (inward).
+    const handGroup = new THREE.Group();
+    handGroup.position.set(0, -0.275, 0);
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.072, 0.032), skinMat);
+    palm.castShadow = true;
+    const fingers = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.056, 0.026), skinMat);
+    fingers.position.set(0, -0.054, -0.008);
+    fingers.rotation.x = 0.22; // gentle natural forward curl
+    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.032, 4, 6), skinMat);
+    thumb.position.set(-side * 0.044, -0.012, -0.016);
+    thumb.rotation.z = side * 0.65;
+    handGroup.add(palm, fingers, thumb);
+    elbow.add(handGroup);
 
     return { shoulder, elbow };
   };
+  // Facing -Z: -X is character's LEFT, +X is character's RIGHT!
   const leftArm = buildArm(-1);
   const rightArm = buildArm(1);
   chest.add(leftArm.shoulder, rightArm.shoulder);
@@ -389,99 +405,155 @@ export function buildCharacterModel(spec: CharacterSpec, isNpc = false): PlayerR
     leftKnee: leftLeg.knee,
     rightKnee: rightLeg.knee,
     update(dt, time, mode, clipProgress = 0) {
+      // Natural periodic eyelid blinking (~every 3.6–4.8s)
+      if (eyeGroups.length > 0) {
+        const blinkCycle = (time + spec.name.length * 0.73) % 4.1;
+        const eyeScaleY = blinkCycle > 3.96 ? 0.14 : 1.0;
+        for (const eg of eyeGroups) eg.scale.y = eyeScaleY;
+      }
+      // Right-hand rule for character facing -Z:
+      //   rotation.x > 0 swings downward limb (-Y) FORWARD (-Z)
+      //   rotation.x < 0 swings downward limb (-Y) BACKWARD (+Z)
+      // Therefore: elbows ALWAYS bend forward (>= 0), knees ALWAYS bend backward (<= 0)!
       if (mode === 'walk' || mode === 'run' || mode === 'sprint') {
         const freq = mode === 'sprint' ? 13.8 : mode === 'run' ? 10.6 : 6.6;
-        const amp = mode === 'sprint' ? 0.92 : mode === 'run' ? 0.72 : 0.42;
+        const amp = mode === 'sprint' ? 0.88 : mode === 'run' ? 0.68 : 0.4;
         const c = time * freq;
         body.position.y = Math.abs(Math.sin(c)) * (mode === 'sprint' ? 0.068 : mode === 'run' ? 0.045 : 0.022);
-        chest.rotation.x = lerp(chest.rotation.x, mode === 'sprint' ? 0.18 : mode === 'run' ? 0.1 : 0.035, dt * 10);
-        chest.rotation.y = Math.sin(c) * (mode === 'sprint' ? 0.12 : 0.075);
+        // Subtle forward athletic lean (+X tilts torso forward toward -Z)
+        chest.rotation.x = lerp(chest.rotation.x, mode === 'sprint' ? 0.16 : mode === 'run' ? 0.09 : 0.03, dt * 10);
+        chest.rotation.y = Math.sin(c) * (mode === 'sprint' ? 0.11 : 0.07);
         head.rotation.y = lerp(head.rotation.y, -Math.sin(c) * 0.05, dt * 6);
         leftLeg.hip.rotation.x = Math.sin(c) * amp;
         rightLeg.hip.rotation.x = -Math.sin(c) * amp;
-        leftLeg.knee.rotation.x = Math.max(0, -Math.sin(c + 0.55)) * amp * 0.85;
-        rightLeg.knee.rotation.x = Math.max(0, Math.sin(c + 0.55)) * amp * 0.85;
+        // Knees flex BACKWARD (negative X) on leg recovery swing!
+        leftLeg.knee.rotation.x = -Math.max(0, Math.sin(c + 0.55)) * amp * 0.88;
+        rightLeg.knee.rotation.x = -Math.max(0, -Math.sin(c + 0.55)) * amp * 0.88;
+        // Opposite arm swing (left arm swings opposite left leg)
         leftArm.shoulder.rotation.x = -Math.sin(c) * amp * 0.78;
         rightArm.shoulder.rotation.x = Math.sin(c) * amp * 0.78;
-        leftArm.elbow.rotation.x = mode === 'walk' ? -0.22 : -0.78;
-        rightArm.elbow.rotation.x = mode === 'walk' ? -0.22 : -0.78;
+        // Elbows bend FORWARD (positive X)!
+        leftArm.elbow.rotation.x = mode === 'walk' ? 0.24 : 0.85;
+        rightArm.elbow.rotation.x = mode === 'walk' ? 0.24 : 0.85;
       } else if (mode === 'dance') {
         const b = time * 5.2;
-        body.position.y = Math.abs(Math.sin(b)) * 0.095;
-        pelvis.rotation.z = Math.sin(b * 0.5) * 0.09;
-        chest.rotation.y = Math.sin(b * 0.5) * 0.22;
-        chest.rotation.x = Math.sin(b) * 0.06;
-        head.rotation.y = -Math.sin(b * 0.5) * 0.16;
-        leftArm.shoulder.rotation.x = -0.85 + Math.sin(b) * 0.45;
-        rightArm.shoulder.rotation.x = -0.85 - Math.sin(b) * 0.45;
-        leftArm.shoulder.rotation.z = 0.35 + Math.sin(b * 0.5) * 0.25;
-        rightArm.shoulder.rotation.z = -0.35 + Math.sin(b * 0.5) * 0.25;
-        leftArm.elbow.rotation.x = -0.9;
-        rightArm.elbow.rotation.x = -0.9;
-        leftLeg.hip.rotation.x = Math.sin(b) * 0.22;
-        rightLeg.hip.rotation.x = -Math.sin(b) * 0.22;
-        leftLeg.knee.rotation.x = Math.max(0, Math.sin(b)) * 0.28;
-        rightLeg.knee.rotation.x = Math.max(0, -Math.sin(b)) * 0.28;
+        body.position.y = Math.abs(Math.sin(b)) * 0.085;
+        pelvis.rotation.z = Math.sin(b * 0.5) * 0.08;
+        chest.rotation.y = Math.sin(b * 0.5) * 0.2;
+        chest.rotation.x = Math.sin(b) * 0.05;
+        head.rotation.y = -Math.sin(b * 0.5) * 0.14;
+        leftArm.shoulder.rotation.x = 0.75 + Math.sin(b) * 0.35;
+        rightArm.shoulder.rotation.x = 0.75 - Math.sin(b) * 0.35;
+        leftArm.shoulder.rotation.z = -0.25 + Math.sin(b * 0.5) * 0.2;
+        rightArm.shoulder.rotation.z = 0.25 + Math.sin(b * 0.5) * 0.2;
+        leftArm.elbow.rotation.x = 0.92;
+        rightArm.elbow.rotation.x = 0.92;
+        leftLeg.hip.rotation.x = Math.sin(b) * 0.2;
+        rightLeg.hip.rotation.x = -Math.sin(b) * 0.2;
+        leftLeg.knee.rotation.x = -Math.max(0, Math.sin(b)) * 0.26;
+        rightLeg.knee.rotation.x = -Math.max(0, -Math.sin(b)) * 0.26;
       } else if (mode === 'talk') {
         body.position.y = Math.sin(time * 2.2) * 0.014;
         pelvis.rotation.z = lerp(pelvis.rotation.z, 0, dt * 8);
-        chest.rotation.x = lerp(chest.rotation.x, 0.04, dt * 8);
+        chest.rotation.x = lerp(chest.rotation.x, 0.03, dt * 8);
         chest.rotation.y = Math.sin(time * 1.4) * 0.08;
         head.rotation.y = Math.sin(time * 1.8) * 0.1;
-        head.rotation.x = Math.sin(time * 2.6) * 0.05;
-        leftArm.shoulder.rotation.x = -0.35 + Math.sin(time * 2.8) * 0.18;
-        rightArm.shoulder.rotation.x = -0.45 - Math.sin(time * 2.4) * 0.22;
-        leftArm.elbow.rotation.x = -0.68;
-        rightArm.elbow.rotation.x = -0.78;
-        leftLeg.hip.rotation.x = lerp(leftLeg.hip.rotation.x, 0, dt * 10);
-        rightLeg.hip.rotation.x = lerp(rightLeg.hip.rotation.x, 0, dt * 10);
-      } else if (mode === 'sit') {
-        // Natural relaxed park-bench sitting posture
-        body.position.y = -0.34;
-        chest.rotation.x = lerp(chest.rotation.x, 0.04 + Math.sin(time * 1.4) * 0.015, dt * 8);
-        head.rotation.y = Math.sin(time * 0.65) * 0.25;
-        leftLeg.hip.rotation.x = -1.48;
-        rightLeg.hip.rotation.x = -1.44;
-        leftLeg.knee.rotation.x = 1.45;
-        rightLeg.knee.rotation.x = 1.4;
-        leftArm.shoulder.rotation.x = -0.35;
-        rightArm.shoulder.rotation.x = -0.28;
-        leftArm.elbow.rotation.x = -0.58;
-        rightArm.elbow.rotation.x = -0.62;
-      } else if (mode === 'jump') {
-        chest.rotation.x = lerp(chest.rotation.x, -0.08, dt * 10);
-        leftLeg.hip.rotation.x = lerp(leftLeg.hip.rotation.x, -0.55, dt * 12);
-        rightLeg.hip.rotation.x = lerp(rightLeg.hip.rotation.x, 0.34, dt * 12);
-        leftLeg.knee.rotation.x = lerp(leftLeg.knee.rotation.x, 0.72, dt * 12);
-        rightLeg.knee.rotation.x = lerp(rightLeg.knee.rotation.x, 0.42, dt * 12);
-        leftArm.shoulder.rotation.x = lerp(leftArm.shoulder.rotation.x, -1.1, dt * 12);
-        rightArm.shoulder.rotation.x = lerp(rightArm.shoulder.rotation.x, -0.92, dt * 12);
-      } else if (mode === 'enter' || mode === 'exit') {
-        const p = Math.sin(Math.min(1, Math.max(0, clipProgress)) * Math.PI);
-        body.position.y = -0.26 * p;
-        chest.rotation.x = 0.4 * p;
-        leftLeg.hip.rotation.x = -0.58 * p;
-        rightLeg.hip.rotation.x = -0.42 * p;
-        leftLeg.knee.rotation.x = 0.82 * p;
-        rightLeg.knee.rotation.x = 0.72 * p;
-        leftArm.shoulder.rotation.x = -0.9 * p;
-        leftArm.elbow.rotation.x = -0.28;
-        rightArm.shoulder.rotation.x = 0.14 * p;
-      } else {
-        // Lifelike standing idle: breathing chest + gentle weight shift + looking around!
-        body.position.y = Math.sin(time * 2.0) * 0.012;
-        chest.rotation.x = lerp(chest.rotation.x, Math.sin(time * 2.0) * 0.018, dt * 8);
-        chest.rotation.y = lerp(chest.rotation.y, Math.sin(time * 0.45) * 0.04, dt * 4);
-        head.rotation.y = lerp(head.rotation.y, Math.sin(time * 0.55) * 0.18, dt * 4);
-        head.rotation.x = lerp(head.rotation.x, Math.sin(time * 0.85) * 0.04, dt * 4);
+        head.rotation.x = Math.sin(time * 2.6) * 0.04;
+        leftArm.shoulder.rotation.x = 0.32 + Math.sin(time * 2.8) * 0.14;
+        rightArm.shoulder.rotation.x = 0.42 - Math.sin(time * 2.4) * 0.18;
+        leftArm.elbow.rotation.x = 0.75;
+        rightArm.elbow.rotation.x = 0.85;
         leftLeg.hip.rotation.x = lerp(leftLeg.hip.rotation.x, 0, dt * 10);
         rightLeg.hip.rotation.x = lerp(rightLeg.hip.rotation.x, 0, dt * 10);
         leftLeg.knee.rotation.x = lerp(leftLeg.knee.rotation.x, 0, dt * 10);
         rightLeg.knee.rotation.x = lerp(rightLeg.knee.rotation.x, 0, dt * 10);
-        leftArm.shoulder.rotation.x = lerp(leftArm.shoulder.rotation.x, Math.sin(time * 2.0) * 0.032, dt * 8);
-        rightArm.shoulder.rotation.x = lerp(rightArm.shoulder.rotation.x, -Math.sin(time * 2.0) * 0.032, dt * 8);
-        leftArm.elbow.rotation.x = lerp(leftArm.elbow.rotation.x, -0.14, dt * 8);
-        rightArm.elbow.rotation.x = lerp(rightArm.elbow.rotation.x, -0.14, dt * 8);
+      } else if (mode === 'ride') {
+        // Real motorcycle/scooter rider seated astride saddle, hands gripping handlebars, knees tucked!
+        body.position.y = -0.22;
+        chest.rotation.x = lerp(chest.rotation.x, 0.34, dt * 10);
+        head.rotation.x = lerp(head.rotation.x, -0.28, dt * 10);
+        head.rotation.y = lerp(head.rotation.y, 0, dt * 8);
+        leftLeg.hip.rotation.x = 1.18;
+        rightLeg.hip.rotation.x = 1.18;
+        leftLeg.hip.rotation.z = -0.22;
+        rightLeg.hip.rotation.z = 0.22;
+        leftLeg.knee.rotation.x = -1.42;
+        rightLeg.knee.rotation.x = -1.42;
+        leftArm.shoulder.rotation.x = 0.92;
+        rightArm.shoulder.rotation.x = 0.92;
+        leftArm.shoulder.rotation.z = -0.16;
+        rightArm.shoulder.rotation.z = 0.16;
+        leftArm.elbow.rotation.x = 0.42;
+        rightArm.elbow.rotation.x = 0.42;
+      } else if (mode === 'drive') {
+        // Seated car driver inside cabin, hands raised holding steering wheel!
+        body.position.y = -0.34;
+        chest.rotation.x = lerp(chest.rotation.x, 0.08, dt * 10);
+        head.rotation.x = lerp(head.rotation.x, 0, dt * 8);
+        leftLeg.hip.rotation.x = 1.48;
+        rightLeg.hip.rotation.x = 1.44;
+        leftLeg.hip.rotation.z = 0;
+        rightLeg.hip.rotation.z = 0;
+        leftLeg.knee.rotation.x = -1.42;
+        rightLeg.knee.rotation.x = -1.38;
+        leftArm.shoulder.rotation.x = 0.98;
+        rightArm.shoulder.rotation.x = 0.98;
+        leftArm.shoulder.rotation.z = -0.1;
+        rightArm.shoulder.rotation.z = 0.1;
+        leftArm.elbow.rotation.x = 0.56;
+        rightArm.elbow.rotation.x = 0.56;
+      } else if (mode === 'sit') {
+        // Seated facing -Z: thighs forward (+1.48), shins bent downward/backward (-1.45)!
+        body.position.y = -0.34;
+        chest.rotation.x = lerp(chest.rotation.x, 0.04 + Math.sin(time * 1.4) * 0.015, dt * 8);
+        head.rotation.y = Math.sin(time * 0.65) * 0.25;
+        leftLeg.hip.rotation.x = 1.48;
+        rightLeg.hip.rotation.x = 1.44;
+        leftLeg.knee.rotation.x = -1.45;
+        rightLeg.knee.rotation.x = -1.4;
+        leftArm.shoulder.rotation.x = 0.35;
+        rightArm.shoulder.rotation.x = 0.28;
+        leftArm.elbow.rotation.x = 0.58;
+        rightArm.elbow.rotation.x = 0.62;
+      } else if (mode === 'jump') {
+        chest.rotation.x = lerp(chest.rotation.x, 0.08, dt * 10);
+        leftLeg.hip.rotation.x = lerp(leftLeg.hip.rotation.x, 0.52, dt * 12);
+        rightLeg.hip.rotation.x = lerp(rightLeg.hip.rotation.x, -0.32, dt * 12);
+        leftLeg.knee.rotation.x = lerp(leftLeg.knee.rotation.x, -0.78, dt * 12);
+        rightLeg.knee.rotation.x = lerp(rightLeg.knee.rotation.x, -0.45, dt * 12);
+        leftArm.shoulder.rotation.x = lerp(leftArm.shoulder.rotation.x, 0.95, dt * 12);
+        rightArm.shoulder.rotation.x = lerp(rightArm.shoulder.rotation.x, 0.82, dt * 12);
+        leftArm.elbow.rotation.x = lerp(leftArm.elbow.rotation.x, 0.45, dt * 12);
+        rightArm.elbow.rotation.x = lerp(rightArm.elbow.rotation.x, 0.45, dt * 12);
+      } else if (mode === 'enter' || mode === 'exit') {
+        const p = Math.sin(Math.min(1, Math.max(0, clipProgress)) * Math.PI);
+        body.position.y = -0.26 * p;
+        chest.rotation.x = 0.36 * p;
+        leftLeg.hip.rotation.x = 0.56 * p;
+        rightLeg.hip.rotation.x = 0.4 * p;
+        leftLeg.knee.rotation.x = -0.82 * p;
+        rightLeg.knee.rotation.x = -0.72 * p;
+        leftArm.shoulder.rotation.x = 0.82 * p;
+        leftArm.elbow.rotation.x = 0.35;
+        rightArm.shoulder.rotation.x = -0.14 * p;
+      } else {
+        // Natural standing idle: breathing chest, slight weight shift, arms relaxed at sides, elbows gently forward!
+        body.position.y = Math.sin(time * 2.0) * 0.012;
+        pelvis.rotation.z = lerp(pelvis.rotation.z, 0, dt * 8);
+        chest.rotation.x = lerp(chest.rotation.x, Math.sin(time * 2.0) * 0.016, dt * 8);
+        chest.rotation.y = lerp(chest.rotation.y, Math.sin(time * 0.45) * 0.035, dt * 4);
+        head.rotation.y = lerp(head.rotation.y, Math.sin(time * 0.55) * 0.16, dt * 4);
+        head.rotation.x = lerp(head.rotation.x, Math.sin(time * 0.85) * 0.035, dt * 4);
+        leftLeg.hip.rotation.x = lerp(leftLeg.hip.rotation.x, 0, dt * 10);
+        rightLeg.hip.rotation.x = lerp(rightLeg.hip.rotation.x, 0, dt * 10);
+        leftLeg.knee.rotation.x = lerp(leftLeg.knee.rotation.x, 0, dt * 10);
+        rightLeg.knee.rotation.x = lerp(rightLeg.knee.rotation.x, 0, dt * 10);
+        leftArm.shoulder.rotation.x = lerp(leftArm.shoulder.rotation.x, Math.sin(time * 2.0) * 0.028, dt * 8);
+        rightArm.shoulder.rotation.x = lerp(rightArm.shoulder.rotation.x, -Math.sin(time * 2.0) * 0.028, dt * 8);
+        leftArm.shoulder.rotation.z = lerp(leftArm.shoulder.rotation.z, -0.04, dt * 8);
+        rightArm.shoulder.rotation.z = lerp(rightArm.shoulder.rotation.z, 0.04, dt * 8);
+        leftArm.elbow.rotation.x = lerp(leftArm.elbow.rotation.x, 0.14, dt * 8);
+        rightArm.elbow.rotation.x = lerp(rightArm.elbow.rotation.x, 0.14, dt * 8);
       }
     },
   };

@@ -49,6 +49,26 @@ export function SettingsModal({ onClose, onApply }: SettingsModalProps) {
               <span>Time of Day</span>
               <span>{Math.floor(settings.timeOfDay)}:00</span>
             </div>
+            <div className="mb-2 grid grid-cols-5 gap-1.5">
+              {(
+                [
+                  ['Rise', 6.2],
+                  ['Morn', 9.5],
+                  ['Day', 13.5],
+                  ['Sun', 17.65],
+                  ['Night', 22.5],
+                ] as const
+              ).map(([label, val]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => patch({ timeOfDay: val, autoDayNight: false })}
+                  className="rounded-md bg-slate-800 py-1 text-[10px] font-bold uppercase text-slate-200 hover:bg-amber-400 hover:text-slate-950"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <input
               type="range"
               min={0}
@@ -94,8 +114,8 @@ export function SettingsModal({ onClose, onApply }: SettingsModalProps) {
 
           <div>
             <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-300">Graphics Quality</p>
-            <div className="grid grid-cols-3 gap-2">
-              {(['low', 'medium', 'high'] as const).map((q) => (
+            <div className="grid grid-cols-4 gap-2">
+              {(['low', 'medium', 'high', 'ultra'] as const).map((q) => (
                 <button
                   key={q}
                   type="button"

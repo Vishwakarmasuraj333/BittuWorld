@@ -11,6 +11,8 @@ export type VehicleCategory =
   | 'taxi'
   | 'offroad'
   | 'truck'
+  | 'bus'
+  | 'jeep'
   | 'sport_bike'
   | 'race_bike'
   | 'street_bike'
@@ -157,7 +159,7 @@ export interface CitySettings {
   musicVolume: number;
   sfxVolume: number;
   muted: boolean;
-  quality: 'low' | 'medium' | 'high';
+  quality: 'low' | 'medium' | 'high' | 'ultra';
   showTouchControls: boolean;
   autoDayNight: boolean;
   timeOfDay: number; // 0..24

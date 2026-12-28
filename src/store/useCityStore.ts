@@ -26,7 +26,7 @@ const DEFAULT_SETTINGS: CitySettings = {
   quality: 'high',
   showTouchControls: false,
   autoDayNight: true,
-  timeOfDay: 17.65,
+  timeOfDay: 13.5,
   weather: 'sunny',
 };
 
@@ -34,7 +34,7 @@ const INITIAL_SAVE: SaveState = {
   hasSave: false,
   cash: 2500,
   health: 100,
-  ownedVehicleIds: ['apex_gt', 'civic_s'],
+  ownedVehicleIds: ['apex_gt', 'civic_s', 'metro_bus', 'trail_jeep'],
   selectedVehicleId: 'apex_gt',
   selectedCharacterId: 'alex_street',
   completedMissionIds: [],

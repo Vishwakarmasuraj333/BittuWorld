@@ -71,8 +71,57 @@ body,
   100% { transform: translateX(460%) skewX(-22deg); }
 }
 
+@keyframes bittuRise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes bittuCtaShine {
+  0% { transform: translateX(-150%) skewX(-20deg); }
+  45% { transform: translateX(260%) skewX(-20deg); }
+  100% { transform: translateX(260%) skewX(-20deg); }
+}
+
 .bittu-sweep {
   animation: bittuSweep 4.8s ease-in-out infinite;
+}
+
+.bittu-rise {
+  animation: bittuRise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bittu-rise-delay {
+  animation: bittuRise 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+}
+
+.bittu-cta-btn {
+  position: relative;
+  overflow: hidden;
+}
+
+.bittu-cta-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
+  animation: bittuCtaShine 3.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.bittu-card {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.bittu-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(72, 216, 255, 0.65);
+  box-shadow: 0 10px 26px rgba(14, 165, 233, 0.22);
 }
 
 @media (prefers-reduced-motion: reduce) {

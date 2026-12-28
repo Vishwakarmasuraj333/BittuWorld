@@ -211,9 +211,201 @@ export function buildVehicleModel(
 
   const isBike = isBikeCategory(spec.category);
   const isTruck = spec.category === 'truck';
+  const isBus = spec.category === 'bus';
+  const isJeep = spec.category === 'jeep';
   const isSuv = spec.category === 'suv' || spec.category === 'offroad';
 
-  if (isBike) {
+  if (isBus) {
+    // Full-length sleek coastal City Bus with panoramic windows, LED route sign & AC rooftop pods!
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.48, 2.55, 9.2), bodyMat);
+    body.position.set(0, 1.72, 0);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.52, 0.56, 9.22), accentMat);
+    stripe.position.set(0, 0.96, 0);
+    group.add(stripe);
+
+    const lowerTrim = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.22, 9.24), sharedInteriorMat);
+    lowerTrim.position.set(0, 0.56, 0);
+    group.add(lowerTrim);
+
+    // Wrap-around front windshield & glowing amber destination LED marquee
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(2.28, 1.24, 0.08), sharedGlassMat);
+    windshield.position.set(0, 1.98, -4.61);
+    group.add(windshield);
+
+    const destSign = new THREE.Mesh(
+      new THREE.BoxGeometry(1.72, 0.26, 0.08),
+      new THREE.MeshBasicMaterial({ color: '#f59e0b' })
+    );
+    destSign.position.set(0, 2.78, -4.61);
+    group.add(destSign);
+
+    // Side panoramic passenger windows (5 bays each side!)
+    [-1.25, 1.25].forEach((sx) => {
+      for (let w = 0; w < 5; w++) {
+        const win = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.92, 1.38), sharedGlassMat);
+        win.position.set(sx, 2.02, -3.2 + w * 1.6);
+        group.add(win);
+      }
+      // Side mirror arms
+      const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.42, 0.16), sharedInteriorMat);
+      mirror.position.set(sx * 1.08, 2.0, -4.3);
+      group.add(mirror);
+    });
+
+    // Twin AC rooftop pods
+    [-1.8, 1.9].forEach((az) => {
+      const pod = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.34, 1.9), new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.55 }));
+      pod.position.set(0, 3.16, az);
+      group.add(pod);
+    });
+
+    // Steering wheel inside front driver area
+    const wheelGroup = new THREE.Group();
+    wheelGroup.position.set(-0.68, 1.48, -3.9);
+    wheelGroup.add(new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.028, 8, 16), sharedChromeMat));
+    group.add(wheelGroup);
+    steeringWheel = wheelGroup;
+
+    // 6 Heavy-duty wheels (2 front steerable + 4 rear dual-axle!)
+    [
+      [-1.18, -3.1], [1.18, -3.1],
+      [-1.18, 1.8], [1.18, 1.8],
+      [-1.18, 3.1], [1.18, 3.1],
+    ].forEach(([wx, wz]) => {
+      const w = createAlloyWheel(0.52, 0.34);
+      w.position.set(wx, 0.52, wz);
+      group.add(w);
+      wheels.push(w);
+      if (wz < 0) frontPivots.push(w);
+    });
+
+    [-0.86, 0.86].forEach((x) => {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.22, 0.08), hlMat);
+      hl.position.set(x, 0.88, -4.62);
+      group.add(hl);
+      headlights.push(hl);
+      const flare = new THREE.Sprite(new THREE.SpriteMaterial({ map: warmFlareTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+      flare.position.set(x, 0.88, -4.72);
+      flare.scale.set(1.5, 1.5, 1);
+      group.add(flare);
+      headlightFlares.push(flare);
+      const bl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.28, 0.08), blMat);
+      bl.position.set(x, 0.96, 4.62);
+      group.add(bl);
+      brakelights.push(bl);
+    });
+  } else if (isJeep) {
+    // Classic rugged open-top 4x4 Trail Jeep with 7-slot grille, roll-cage & rear spare tire!
+    const tub = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.68, 4.18), bodyMat);
+    tub.position.set(0, 0.86, 0);
+    tub.castShadow = true;
+    tub.receiveShadow = true;
+    group.add(tub);
+
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.44, 1.48), bodyMat);
+    hood.position.set(0, 1.24, -1.24);
+    hood.castShadow = true;
+    group.add(hood);
+
+    // Flat rugged black fender flares & steel bumpers
+    [-1.02, 1.02].forEach((fx) => {
+      [-1.32, 1.32].forEach((fz) => {
+        const fender = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 1.08), accentMat);
+        fender.position.set(fx, 1.08, fz);
+        group.add(fender);
+      });
+    });
+    const frontBump = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.24, 0.28), accentMat);
+    frontBump.position.set(0, 0.64, -2.14);
+    const rearBump = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.24, 0.28), accentMat);
+    rearBump.position.set(0, 0.64, 2.14);
+    group.add(frontBump, rearBump);
+
+    // Upright flat windshield frame & glass
+    const wFrame = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.68, 0.1), bodyMat);
+    wFrame.position.set(0, 1.56, -0.52);
+    wFrame.rotation.x = -0.14;
+    const wGlass = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.52, 0.12), sharedGlassMat);
+    wGlass.position.set(0, 1.56, -0.52);
+    wGlass.rotation.x = -0.14;
+    group.add(wFrame, wGlass);
+
+    // Open steel roll-cage (so driver sits visibly inside!)
+    [-0.78, 0.78].forEach((rx) => {
+      const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 2.2, 8), accentMat);
+      topBar.rotation.x = Math.PI / 2;
+      topBar.position.set(rx, 1.9, 0.55);
+      const rearPost = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.85, 8), accentMat);
+      rearPost.position.set(rx, 1.52, 1.62);
+      const midPost = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.85, 8), accentMat);
+      midPost.position.set(rx, 1.52, 0.45);
+      group.add(topBar, rearPost, midPost);
+    });
+    const crossBar = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.56, 8), accentMat);
+    crossBar.rotation.z = Math.PI / 2;
+    crossBar.position.set(0, 1.9, 1.62);
+    group.add(crossBar);
+
+    // Visible interior seats & live-rotating steering wheel
+    [-0.4, 0.4].forEach((sx) => {
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.58, 0.2), sharedInteriorMat);
+      seat.position.set(sx, 1.18, 0.45);
+      group.add(seat);
+    });
+    const wheelGroup = new THREE.Group();
+    wheelGroup.position.set(-0.4, 1.32, -0.22);
+    wheelGroup.add(new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.024, 8, 16), sharedChromeMat));
+    group.add(wheelGroup);
+    steeringWheel = wheelGroup;
+
+    // Iconic 7-slot vertical front grille
+    for (let s = -3; s <= 3; s++) {
+      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.06), sharedInteriorMat);
+      slot.position.set(s * 0.14, 1.02, -2.09);
+      group.add(slot);
+    }
+
+    // Rear-mounted full-size spare tire!
+    const spare = createAlloyWheel(0.46, 0.3);
+    spare.rotation.y = Math.PI / 2;
+    spare.rotation.z = Math.PI / 2;
+    spare.position.set(0, 1.08, 2.24);
+    group.add(spare);
+
+    // Chunky 4x4 off-road wheels
+    [
+      [-1.02, -1.32], [1.02, -1.32],
+      [-1.02, 1.32], [1.02, 1.32],
+    ].forEach(([wx, wz]) => {
+      const w = createAlloyWheel(0.48, 0.34);
+      w.position.set(wx, 0.48, wz);
+      group.add(w);
+      wheels.push(w);
+      if (wz < 0) frontPivots.push(w);
+    });
+
+    // Classic round headlights & square taillights
+    [-0.56, 0.56].forEach((x) => {
+      const hl = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.08, 14), hlMat);
+      hl.rotation.x = Math.PI / 2;
+      hl.position.set(x, 1.04, -2.11);
+      group.add(hl);
+      headlights.push(hl);
+      const flare = new THREE.Sprite(new THREE.SpriteMaterial({ map: warmFlareTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+      flare.position.set(x, 1.04, -2.22);
+      flare.scale.set(1.2, 1.2, 1);
+      group.add(flare);
+      headlightFlares.push(flare);
+      const bl = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.24, 0.08), blMat);
+      bl.position.set(x * 1.4, 0.96, 2.11);
+      group.add(bl);
+      brakelights.push(bl);
+    });
+  } else if (isBike) {
     const isScooter = spec.category === 'scooter';
     const frame = new THREE.Mesh(
       new THREE.CapsuleGeometry(isScooter ? 0.18 : 0.22, spec.length * 0.48, 6, 12),

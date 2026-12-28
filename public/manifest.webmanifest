@@ -1,0 +1,20 @@
+{
+  "name": "BITTU WORLD — Open World City Simulator",
+  "short_name": "BITTU WORLD",
+  "description": "Living 3D coastal open-world city game with 25 vehicles, superbikes, flyable Sky Chopper, dynamic weather, Sakura parks, night Aurora, and smart Police AI.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#071426",
+  "theme_color": "#071426",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

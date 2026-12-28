@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CityEngine } from '@/game/engine/CityEngine';
 import { useCityStore } from '@/store/useCityStore';
 import { LiveHudSnapshot, MissionDef, FemaleNpcProfile } from '@/types/world';
-import { COLLECTIBLE_SPOTS, MISSIONS } from '@/data/catalog';
+import { COLLECTIBLE_SPOTS, isBikeCategory, MISSIONS, VEHICLES } from '@/data/catalog';
 import { MainMenu, GameStartMode } from '@/components/MainMenu';
 import { CinematicIntro } from '@/components/CinematicIntro';
 import { BittuLogo } from '@/components/BittuLogo';
@@ -32,7 +32,7 @@ const INITIAL_HUD: LiveHudSnapshot = {
   promptText: null,
   district: 'Sunset Boulevard',
   weather: 'sunny',
-  timeLabel: '17:39',
+  timeLabel: '13:30',
   wantedLevel: 0,
   evadeProgress: 0,
   policeAlert: false,
@@ -80,6 +80,37 @@ export default function App() {
       return false;
     }
   });
+  const [isTouchDevice, setIsTouchDevice] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820;
+  });
+  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
+
+  useEffect(() => {
+    const onResize = () => {
+      setIsTouchDevice(window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820);
+    };
+    const onInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as unknown as { prompt: () => Promise<void> });
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('beforeinstallprompt', onInstall);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('beforeinstallprompt', onInstall);
+    };
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) return;
+    try {
+      await installPrompt.prompt();
+      setInstallPrompt(null);
+    } catch {
+      /* ignored */
+    }
+  };
   const finishIntro = () => {
     try {
       sessionStorage.setItem('bittu-intro-seen', '1');
@@ -156,7 +187,9 @@ export default function App() {
       settings: st.settings,
     });
     engineRef.current = engine;
+    (window as unknown as { __bittuEngine?: CityEngine }).__bittuEngine = engine;
     return () => {
+      delete (window as unknown as { __bittuEngine?: CityEngine }).__bittuEngine;
       engine.dispose();
       engineRef.current = null;
     };
@@ -188,7 +221,7 @@ export default function App() {
     if (mode === 'social') {
       engineRef.current?.teleportTo(0, 146, Math.PI, 'Beach Club & Social District');
     } else if (mode === 'police') {
-      engineRef.current?.teleportTo(-88, -76, Math.PI, 'Metro Police Station HQ');
+      engineRef.current?.teleportTo(-88, -72, 0, 'Metro Police Station HQ');
     } else {
       engineRef.current?.respawnPlayer();
     }
@@ -227,8 +260,23 @@ export default function App() {
         <MainMenu
           hasSave={store.hasSave}
           cash={store.cash}
+          ownedCars={store.ownedVehicleIds.filter((id) => {
+            const v = VEHICLES.find((x) => x.id === id);
+            return v && !isBikeCategory(v.category);
+          }).length}
+          ownedBikes={store.ownedVehicleIds.filter((id) => {
+            const v = VEHICLES.find((x) => x.id === id);
+            return v && isBikeCategory(v.category);
+          }).length}
           completedCount={store.completedMissionIds.length}
           totalMissions={MISSIONS.length}
+          collectiblesFound={store.collectedIds.length}
+          collectiblesTotal={COLLECTIBLE_SPOTS.length}
+          friendsCount={Object.keys(store.relationships ?? {}).length}
+          arrestsCount={store.arrestHistory?.length ?? 0}
+          district={hud.district}
+          timeLabel={hud.timeLabel}
+          weather={store.settings.weather}
           muted={store.settings.muted}
           quality={store.settings.quality}
           onStart={startNewGame}
@@ -240,13 +288,27 @@ export default function App() {
           onCharacters={() => setModal('characters')}
           onSettings={() => setModal('settings')}
           onToggleMute={toggleMute}
+          onSetTimePreset={(hour) => {
+            const cur = useCityStore.getState().settings;
+            const next = { ...cur, timeOfDay: hour, autoDayNight: false };
+            useCityStore.getState().updateSettings({ timeOfDay: hour, autoDayNight: false });
+            engineRef.current?.applySettings(next);
+          }}
+          onSetWeather={(weather) => {
+            const cur = useCityStore.getState().settings;
+            const next = { ...cur, weather };
+            useCityStore.getState().updateSettings({ weather });
+            engineRef.current?.applySettings(next);
+          }}
+          canInstallApp={Boolean(installPrompt)}
+          onInstallApp={handleInstallApp}
         />
       )}
 
       {hud.mode === 'playing' && (
         <Hud
           hud={hud}
-          showTouchControls={store.settings.showTouchControls}
+          showTouchControls={store.settings.showTouchControls || isTouchDevice}
           onPause={() => engineRef.current?.setMode('paused')}
           onOpenMap={() => setModal('map')}
           onOpenGarage={() => setModal('garage')}
@@ -302,8 +364,27 @@ export default function App() {
       {modal === 'map' && (
         <MapModal
           minimap={hud.minimap}
+          timeOfDay={store.settings.timeOfDay}
+          weather={store.settings.weather}
           onSetWaypoint={(x, z) => engineRef.current?.setWaypoint(x, z)}
           onClearWaypoint={() => engineRef.current?.clearWaypoint()}
+          onTeleport={(x, z, label) => {
+            setModal(null);
+            engineRef.current?.setMode('playing');
+            engineRef.current?.teleportTo(x, z, 0, label);
+          }}
+          onSetTimePreset={(hour) => {
+            const cur = useCityStore.getState().settings;
+            const next = { ...cur, timeOfDay: hour, autoDayNight: false };
+            useCityStore.getState().updateSettings({ timeOfDay: hour, autoDayNight: false });
+            engineRef.current?.applySettings(next);
+          }}
+          onSetWeather={(weather) => {
+            const cur = useCityStore.getState().settings;
+            const next = { ...cur, weather };
+            useCityStore.getState().updateSettings({ weather });
+            engineRef.current?.applySettings(next);
+          }}
           onClose={() => setModal(null)}
         />
       )}

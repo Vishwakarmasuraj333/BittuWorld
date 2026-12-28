@@ -183,19 +183,33 @@ export function createRoadTexture(horizontal = false): THREE.CanvasTexture {
 export function createCrosswalkTex(): THREE.CanvasTexture {
   const S = 512;
   const [c, ctx] = mk(S, S);
-  ctx.fillStyle = '#2d3138';
+  // Match road base asphalt (#5a5f6b) seamlessly so intersections never show a dark square patch!
+  ctx.fillStyle = '#5a5f6b';
   ctx.fillRect(0, 0, S, S);
-  for (let i = 0; i < 6500; i++) {
-    ctx.fillStyle = hash2(i * 3.1) > 0.5 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.08)';
+  for (let i = 0; i < 9500; i++) {
+    ctx.fillStyle = hash2(i * 3.1) > 0.5 ? 'rgba(255,255,255,0.055)' : 'rgba(0,0,0,0.085)';
     ctx.fillRect(hash2(i * 1.9) * S, hash2(i * 2.3) * S, 2, 2);
   }
-  ctx.fillStyle = 'rgba(235,238,242,0.86)';
+  // Subtle worn sheen across intersection center
+  const cg = ctx.createRadialGradient(S / 2, S / 2, 24, S / 2, S / 2, S * 0.42);
+  cg.addColorStop(0, 'rgba(20,24,32,0.14)');
+  cg.addColorStop(1, 'rgba(20,24,32,0)');
+  ctx.fillStyle = cg;
+  ctx.fillRect(0, 0, S, S);
+  // Crisp white crosswalk zebra stripes & subtle edge wear
+  ctx.fillStyle = 'rgba(245,248,252,0.92)';
   for (let i = 42; i < S - 42; i += 64) {
     ctx.fillRect(i, 18, 34, 78);
     ctx.fillRect(i, S - 96, 34, 78);
     ctx.fillRect(18, i, 78, 34);
     ctx.fillRect(S - 96, i, 78, 34);
   }
+  // Thin painted stop bars just before crosswalks
+  ctx.fillStyle = 'rgba(245,248,252,0.68)';
+  ctx.fillRect(36, 4, S / 2 - 48, 8);
+  ctx.fillRect(S / 2 + 12, S - 12, S / 2 - 48, 8);
+  ctx.fillRect(4, S / 2 + 12, 8, S / 2 - 48);
+  ctx.fillRect(S - 12, 36, 8, S / 2 - 48);
   return tex(c, 1, 1, true);
 }
 

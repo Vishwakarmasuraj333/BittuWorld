@@ -43,11 +43,15 @@ import {
 import {
   ChopperRig,
   createCoastalChopper,
+  createDiverseTreeManager,
   createOceanWater,
   createPalmManager,
+  createRainbowArc,
   createSkyDome,
+  DiverseTreeManager,
   OceanSystem,
   PalmManager,
+  RainbowSystem,
   SkySystem,
 } from '@/game/environment/tropicalEnvironment';
 import {
@@ -167,6 +171,8 @@ export class CityEngine {
   private skySystem: SkySystem;
   private oceanSystem: OceanSystem;
   private palmManager: PalmManager;
+  private treeManager: DiverseTreeManager;
+  private rainbow: RainbowSystem;
   private wildlife: WildlifeSystem;
   private chopper: ChopperRig;
   private roadWetness = 0; // 0 = dry, 1 = soaked (smoothly wets in rain & dries afterward!)
@@ -182,6 +188,7 @@ export class CityEngine {
   private windowMaterials: THREE.MeshStandardMaterial[] = [];
   private roadMaterials: THREE.MeshStandardMaterial[] = [];
   private rainPoints: THREE.LineSegments;
+  private splashPool: Array<{ mesh: THREE.Mesh; life: number }> = [];
   private dustMotes: THREE.Points;
   private smokePool: SmokeParticle[] = [];
 
@@ -189,7 +196,11 @@ export class CityEngine {
   private playerX = -24;
   private playerY = 0.14;
   private playerZ = 121.8;
+  private playerVelX = 0;
   private playerVelY = 0;
+  private playerVelZ = 0;
+  private landTimer = 0;
+  private wasAirborne = false;
   private playerHeading = -Math.PI * 0.48;
   private health = 100;
   private stamina = 100;
@@ -209,6 +220,9 @@ export class CityEngine {
   private jailState: JailState | null = null;
   private lastCrime = 'Reckless Driving';
   private policeStatus: string | null = null;
+  private lastKnownPlayerX = 0;
+  private lastKnownPlayerZ = 0;
+  private policeSearching = false;
   private speedWarnCooldown = 0;
   private npcEventTimer = 24;
   private collectibleMeshes = new Map<string, THREE.Mesh>();
@@ -282,7 +296,7 @@ export class CityEngine {
     quality: 'high',
     showTouchControls: false,
     autoDayNight: true,
-    timeOfDay: 17.65,
+    timeOfDay: 13.5,
     weather: 'sunny',
   };
   private toast: LiveHudSnapshot['toast'] = null;
@@ -367,6 +381,12 @@ export class CityEngine {
 
     this.palmManager = createPalmManager();
     this.scene.add(this.palmManager.group);
+
+    this.treeManager = createDiverseTreeManager();
+    this.scene.add(this.treeManager.group);
+
+    this.rainbow = createRainbowArc();
+    this.scene.add(this.rainbow.group);
 
     this.wildlife = createWildlifeSystem();
     this.scene.add(this.wildlife.group);
@@ -487,6 +507,19 @@ export class CityEngine {
     this.rainPoints.visible = false;
     this.scene.add(this.rainPoints);
 
+    // Pooled expanding rain splash rings on ground during rainfall
+    const spGeo = new THREE.RingGeometry(0.18, 0.28, 12);
+    spGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 18; i++) {
+      const m = new THREE.Mesh(
+        spGeo,
+        new THREE.MeshBasicMaterial({ color: '#bae6fd', transparent: true, opacity: 0.45, depthWrite: false })
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.splashPool.push({ mesh: m, life: 0 });
+    }
+
     // Smoke pool (drift + damage smoke!)
     const sGeo = new THREE.SphereGeometry(0.45, 8, 6);
     for (let i = 0; i < 42; i++) {
@@ -576,22 +609,69 @@ export class CityEngine {
     this.settings = { ...next };
     cityAudio.setPrefs(next.sfxVolume, next.muted);
     cityAudio.setRain(this.mode === 'playing' && next.weather === 'rain');
-    const dpr = next.quality === 'low' ? 1 : next.quality === 'medium' ? 1.35 : Math.min(window.devicePixelRatio || 1, 2);
+    const baseDpr = window.devicePixelRatio || 1;
+    const dpr =
+      next.quality === 'low'
+        ? 0.9
+        : next.quality === 'medium'
+          ? Math.min(baseDpr, 1.25)
+          : next.quality === 'high'
+            ? Math.min(baseDpr, 1.85)
+            : Math.min(baseDpr, 2.25);
     this.renderer.setPixelRatio(dpr);
     this.renderer.shadowMap.enabled = next.quality !== 'low';
     this.sunLight.castShadow = next.quality !== 'low';
     this.bloomPass.enabled = next.quality !== 'low';
-    this.bloomPass.strength = next.quality === 'high' ? 0.26 : 0.16;
+    this.bloomPass.strength = next.quality === 'ultra' ? 0.3 : next.quality === 'high' ? 0.22 : 0.14;
+    this.renderer.toneMappingExposure = next.quality === 'ultra' ? 1.1 : 1.05;
     this.updateAtmosphere();
+    this.emitHud();
   }
 
   public setCharacter(characterId: string) {
     const spec = getCharacterById(characterId);
-    if (this.playerRig) this.scene.remove(this.playerRig.root);
+    if (this.playerRig && this.playerRig.root.parent) {
+      this.playerRig.root.parent.remove(this.playerRig.root);
+    }
     this.playerRig = buildCharacterModel(spec);
-    this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
-    this.playerRig.root.visible = !this.activeVehicle;
-    this.scene.add(this.playerRig.root);
+    if (this.activeVehicle) {
+      this.mountRiderOnVehicle(this.activeVehicle);
+    } else {
+      this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.playerRig.root.visible = !this.inHeli;
+      this.scene.add(this.playerRig.root);
+    }
+  }
+
+  private mountRiderOnVehicle(v: DrivableVehicle) {
+    const isBike = isBikeCategory(v.spec.category);
+    const isScooter = v.spec.category === 'scooter';
+    const isBus = v.spec.category === 'bus';
+    const isJeep = v.spec.category === 'jeep';
+    const isSuv = v.spec.category === 'suv' || v.spec.category === 'offroad';
+    const isTruck = v.spec.category === 'truck';
+    if (this.playerRig.root.parent) this.playerRig.root.parent.remove(this.playerRig.root);
+    v.rig.group.add(this.playerRig.root);
+    this.playerRig.root.visible = true;
+    if (isBike) {
+      this.playerRig.root.position.set(0, isScooter ? 0.50 : 0.62, isScooter ? 0.28 : 0.32);
+      this.playerRig.root.rotation.set(0, 0, 0);
+      this.playerRig.root.scale.setScalar(0.92);
+    } else if (isBus) {
+      this.playerRig.root.position.set(-0.68, 0.72, -3.72);
+      this.playerRig.root.rotation.set(0, 0, 0);
+      this.playerRig.root.scale.setScalar(0.84);
+    } else if (isJeep) {
+      // Open-top Jeep: driver sits clearly visible behind the roll-cage & steering wheel!
+      this.playerRig.root.position.set(-0.4, 0.44, 0.2);
+      this.playerRig.root.rotation.set(0, 0, 0);
+      this.playerRig.root.scale.setScalar(0.82);
+    } else {
+      // Lowered cleanly INSIDE cabin so head never pokes through low sports car roofs!
+      this.playerRig.root.position.set(-0.36, isTruck ? 0.62 : isSuv ? 0.32 : 0.02, isTruck ? -2.02 : 0.16);
+      this.playerRig.root.rotation.set(0, 0, 0);
+      this.playerRig.root.scale.setScalar(isTruck ? 0.8 : isSuv ? 0.78 : 0.7);
+    }
   }
 
   public spawnVehicleNearPlayer(vehicleId: string, custom?: VehicleCustomOptions) {
@@ -623,6 +703,7 @@ export class CityEngine {
     this.vehicles.push(v);
     if (this.activeVehicle) this.exitVehicle();
     this.enterVehicle(v);
+    this.updateAtmosphere();
     this.showToast(`Delivered ${spec.name}!`, '#facc15');
   }
 
@@ -679,7 +760,7 @@ export class CityEngine {
       this.enterHeli();
       return;
     }
-    const nearestCar = this.findNearestVehicle(5.6);
+    const nearestCar = this.findNearestVehicle(7.2);
     if (nearestCar) {
       this.enterVehicle(nearestCar);
       return;
@@ -822,7 +903,6 @@ export class CityEngine {
     this.busted = false;
     cityAudio.setSiren(false);
     this.cb.onHealthChange(100);
-    this.showToast('Respawned on Sunset Boulevard', '#22c55e');
   }
 
   public setCash(cash: number) {
@@ -851,7 +931,7 @@ export class CityEngine {
     // Base city ground
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(CITY_SIZE + 80, CITY_SIZE + 80),
-      new THREE.MeshStandardMaterial({ color: '#4b5563', roughness: 0.92 })
+      new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.9 })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.05;
@@ -952,6 +1032,8 @@ export class CityEngine {
           this.buildPetrolStation(bx, bz);
         } else if (bx === -88 && bz === 88) {
           this.buildShowroom(bx, bz);
+        } else if (bx === -88 && bz === -88) {
+          // Dedicated open plaza block reserved cleanly for Metro Police Station!
         } else {
           // 4 architecturally rich buildings per block (Art Deco pastel hotels on south coast, glass skyscrapers downtown!)
           const isCoastalStrip = bz === 88;
@@ -1135,16 +1217,22 @@ export class CityEngine {
     this.scene.add(water);
     this.colliders.push({ minX: -5.5, maxX: 5.5, minZ: -5.5, maxZ: 5.5 });
 
-    // Park trees
-    [
-      [-22, -22],
-      [22, -22],
-      [-22, 22],
-      [22, 22],
-      [-22, 0],
-      [22, 0],
-      [0, -22],
-    ].forEach(([x, z]) => this.addTree(x, z, '#22c55e'));
+    // Central Park diverse showcase: blooming Sakura Cherry Blossom grove + grand glowing Evergreen Pine!
+    this.treeManager.addSakura(-20, -18, 1.18);
+    this.treeManager.addSakura(20, -18, 1.12);
+    this.treeManager.addSakura(-20, 18, 1.22);
+    this.treeManager.addSakura(20, 18, 1.14);
+    this.treeManager.addSakura(-22, 0, 1.08);
+    this.treeManager.addSakura(22, 0, 1.1);
+    this.treeManager.addPine(0, -22, 1.28, true);
+    this.treeManager.addPine(-12, 24, 0.96, true);
+    this.treeManager.addLeafTree(12, 24, 'maple', 1.08);
+
+    // Coastal Sunset Boulevard accent Sakura & illuminated Evergreen Pines right in frame!
+    this.treeManager.addSakura(20, 146, 1.05);
+    this.treeManager.addSakura(-36, 146, 1.08);
+    this.treeManager.addPine(34, 148, 1.02, true);
+    this.treeManager.addLeafTree(-52, 147, 'maple', 1.02);
   }
 
   private buildAutoGarage(bx: number, bz: number) {
@@ -1246,33 +1334,14 @@ export class CityEngine {
   }
 
   private flushInstancedTrees() {
-    const count = this.treeCoords.length;
-    if (count === 0) return;
-    const trunkGeo = new THREE.CylinderGeometry(0.32, 0.44, 3.2, 8);
-    const crownGeo = new THREE.SphereGeometry(2.15, 10, 8);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#6c4829', roughness: 0.88 });
-    const crownMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72 });
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, count);
-    trunks.castShadow = true;
-    crowns.castShadow = true;
-    const dummy = new THREE.Object3D();
-    const col = new THREE.Color();
+    // Replace old lollipop-sphere trees with diverse branching Sakura, Evergreen Pines, Golden Maples & Shade Oaks!
     this.treeCoords.forEach((t, i) => {
-      dummy.position.set(t.x, 1.6 * t.s, t.z);
-      dummy.scale.setScalar(t.s);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(t.x, 4.2 * t.s, t.z);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(i, dummy.matrix);
-      col.set(t.color);
-      crowns.setColorAt(i, col);
+      const mod = i % 5;
+      if (mod === 0) this.treeManager.addSakura(t.x, t.z, 0.85 * t.s);
+      else if (mod === 1) this.treeManager.addPine(t.x, t.z, 0.88 * t.s, t.x < -140 || i % 10 === 1);
+      else if (mod === 2) this.treeManager.addLeafTree(t.x, t.z, 'maple', 0.92 * t.s);
+      else this.treeManager.addLeafTree(t.x, t.z, 'oak', 0.92 * t.s);
     });
-    trunks.instanceMatrix.needsUpdate = true;
-    crowns.instanceMatrix.needsUpdate = true;
-    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-    this.scene.add(trunks, crowns);
   }
 
   private buildShowroom(bx: number, bz: number) {
@@ -1727,12 +1796,31 @@ export class CityEngine {
       { id: 'viper_rr', x: -82, z: -26, h: 0 },
       { id: 'dune_4x4', x: 16, z: 164, h: 0 },
       { id: 'titan_hauler', x: 44, z: 108, h: 0 },
+      // New real drivable City Bus & Open-Top 4x4 Jeep parked visibly along Sunset Boulevard!
+      { id: 'metro_bus', x: -34, z: 126.5, h: -Math.PI / 2 },
+      { id: 'trail_jeep', x: -4, z: 126.5, h: -Math.PI / 2 },
     ];
     spawns.forEach((sp, i) => {
       const spec = getVehicleById(sp.id);
       const rig = buildVehicleModel(spec, false);
       rig.group.position.set(sp.x, 0, sp.z);
       rig.group.rotation.y = sp.h;
+
+      // Overhead glowing color-coded vehicle locator diamond marker above EVERY parked car, bike, bus & jeep!
+      const isBike = isBikeCategory(spec.category);
+      const markerColor =
+        isBike ? '#34d399'
+          : spec.category === 'bus' || spec.category === 'truck' ? '#fbbf24'
+            : spec.category === 'jeep' || spec.category === 'offroad' ? '#a3e635'
+              : '#38bdf8';
+      const marker = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.42, 0),
+        new THREE.MeshBasicMaterial({ color: markerColor })
+      );
+      marker.name = 'parkMarker';
+      marker.position.set(0, spec.height + 1.05, 0);
+      rig.group.add(marker);
+
       this.scene.add(rig.group);
       this.vehicles.push({
         id: `parked_${i}_${sp.id}`,
@@ -1817,9 +1905,15 @@ export class CityEngine {
   }
 
   // --- CONTROLS ---
+  private onWindowBlur = () => {
+    this.keys.clear();
+    this.isDraggingCam = false;
+  };
+
   private bindEvents() {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.addEventListener('wheel', this.onWheel, { passive: true });
     window.addEventListener('pointermove', this.onPointerMove);
@@ -1927,13 +2021,13 @@ export class CityEngine {
     this.doorAnimTimer = 0.55;
     this.entryClipKind = 'enter';
     this.entryClipTimer = 0.45;
-    this.playerRig.root.visible = false;
+    this.mountRiderOnVehicle(v);
     const marker = v.rig.group.getObjectByName('parkMarker');
     if (marker) marker.visible = false;
     this.camYaw = v.heading;
     this.dispatchWorldEvent('VEHICLE_ENTERED');
     cityAudio.playDoor();
-    this.showToast(`Driving ${v.spec.name}`, '#38bdf8');
+    this.showToast(`${v.spec.name}`, '#38bdf8');
     this.emitHud();
   }
 
@@ -1950,7 +2044,11 @@ export class CityEngine {
     this.playerX = v.x + Math.cos(v.heading) * (v.spec.width * 0.9 + 1.2);
     this.playerZ = v.z - Math.sin(v.heading) * (v.spec.width * 0.9 + 1.2);
     this.playerHeading = v.heading;
-    this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
+    if (this.playerRig.root.parent) this.playerRig.root.parent.remove(this.playerRig.root);
+    this.scene.add(this.playerRig.root);
+    this.playerRig.root.scale.setScalar(1);
+    this.playerRig.root.position.set(this.playerX, 0.14, this.playerZ);
+    this.playerRig.root.rotation.set(0, this.playerHeading, 0);
     this.playerRig.root.visible = true;
     this.activeVehicle = null;
     this.dispatchWorldEvent('VEHICLE_EXITED');
@@ -2034,44 +2132,52 @@ export class CityEngine {
       horizonColor.set('#9fb2c7');
       sunColor.set('#fef3c7');
     } else {
-      topColor.lerp(new THREE.Color('#1d6eb5'), dayFactor);
+      topColor.lerp(new THREE.Color('#0f6fde'), dayFactor);
       topColor.lerp(new THREE.Color('#274d7a'), goldenFactor * 0.72);
-      horizonColor.lerp(new THREE.Color('#a4d4fc'), dayFactor);
+      horizonColor.lerp(new THREE.Color('#bae6fd'), dayFactor);
       horizonColor.lerp(new THREE.Color('#f79d52'), goldenFactor * 0.92);
+      sunColor.lerp(new THREE.Color('#fff7e0'), dayFactor * 0.65);
       sunColor.lerp(new THREE.Color('#ffcf78'), goldenFactor * 0.75);
     }
 
     const sunDir = new THREE.Vector3(Math.cos(sunAngle) * 1.1, Math.max(0.08, Math.sin(sunAngle) * 0.95), 0.35).normalize();
-    this.skySystem.update(this.elapsed, sunDir, topColor, horizonColor, sunColor, isRain ? 0.95 : isCloudy ? 0.85 : 0.64, nightFactor);
-    this.oceanSystem.update(this.elapsed, sunDir, horizonColor, sunColor, nightFactor > 0.6);
+    this.skySystem.update(this.elapsed, sunDir, topColor, horizonColor, sunColor, isRain ? 0.95 : isCloudy ? 0.85 : 0.56 + goldenFactor * 0.14, nightFactor, dayFactor);
+    this.oceanSystem.update(this.elapsed, sunDir, horizonColor, sunColor, nightFactor > 0.6, dayFactor);
 
     const fog = this.scene.fog as THREE.Fog;
     fog.color.copy(horizonColor);
-    fog.near = isFog ? 26 : isRain ? 50 : 90;
-    fog.far = isFog ? 120 : isRain ? 195 : 340;
+    fog.near = isFog ? 26 : isRain ? 50 : 92 + dayFactor * 48;
+    fog.far = isFog ? 120 : isRain ? 195 : 340 + dayFactor * 85;
 
-    // Warm golden directional sunlight with low dramatic shadows at sunset!
+    // Crisp sunlit daytime shadows vs warm golden directional light at sunset!
     this.sunLight.position.set(sunDir.x * 165, Math.max(20, sunDir.y * 165), sunDir.z * 165);
     this.sunLight.color.copy(sunColor);
-    this.sunLight.intensity = isRain ? 0.55 : isCloudy ? 0.92 : 0.22 + dayFactor * 1.55 + goldenFactor * 1.35;
-    this.ambientLight.color.copy(horizonColor).lerp(new THREE.Color('#ffffff'), 0.35);
-    this.ambientLight.intensity = 0.25 + dayFactor * 0.32 + goldenFactor * 0.16;
-    this.hemiLight.color.copy(topColor);
-    this.hemiLight.groundColor.set(goldenFactor > 0.3 ? '#8c5e3c' : '#3a424d');
+    this.sunLight.intensity = isRain ? 0.55 : isCloudy ? 1.05 : 0.22 + dayFactor * 2.05 + goldenFactor * 1.1;
+    this.ambientLight.color.copy(horizonColor).lerp(new THREE.Color('#ffffff'), 0.42);
+    this.ambientLight.intensity = 0.26 + dayFactor * 0.34 + goldenFactor * 0.14;
+    this.hemiLight.color.copy(topColor).lerp(new THREE.Color('#e0f2fe'), dayFactor * 0.3);
+    this.hemiLight.groundColor.set(goldenFactor > 0.3 ? '#8c5e3c' : dayFactor > 0.45 ? '#8a7a64' : '#3a424d');
+    this.hemiLight.intensity = 0.68 + dayFactor * 0.24;
+
+    // Restrain bloom in bright sunny daylight so whites stay crisp, glow richer at sunset/night!
+    if (this.settings.quality !== 'low') {
+      const qBoost = this.settings.quality === 'ultra' ? 0.08 : this.settings.quality === 'high' ? 0.0 : -0.06;
+      this.bloomPass.strength = Math.max(0.08, (dayFactor > 0.55 && !isRain ? 0.14 : 0.24) + qBoost);
+    }
 
     const lightsOn = this.headlightsOverride !== null ? this.headlightsOverride : dayFactor < 0.48 || isRain || isFog;
     this.lampBulbs.forEach((m) => m.color.set(lightsOn ? '#fde047' : '#e2e8f0'));
     this.lampFlares.forEach((sp) => (sp.visible = lightsOn));
     this.windowMaterials.forEach((wm) => {
-      wm.emissiveIntensity = lightsOn ? 0.68 : 0.14;
+      wm.emissiveIntensity = lightsOn ? 0.68 : 0.1;
     });
     this.vehicles.forEach((v) => {
       v.rig.headlightCones.forEach((c) => (c.visible = lightsOn));
-      v.rig.headlightFlares.forEach((f) => (f.material.opacity = lightsOn ? 0.85 : 0.25));
+      v.rig.headlightFlares.forEach((f) => (f.material.opacity = lightsOn ? 0.85 : 0.0));
     });
     this.policeUnits.forEach((p) => {
       p.rig.headlightCones.forEach((c) => (c.visible = lightsOn));
-      p.rig.headlightFlares.forEach((f) => (f.material.opacity = lightsOn ? 0.85 : 0.25));
+      p.rig.headlightFlares.forEach((f) => (f.material.opacity = lightsOn ? 0.85 : 0.0));
     });
 
     // Realistic sunlit asphalt dry vs smoothly wet/drying road sheen coupled to roadWetness!
@@ -2114,6 +2220,15 @@ export class CityEngine {
         new THREE.MeshBasicMaterial({ color: topColor, side: THREE.BackSide })
       );
       envScene.add(envDome, envTop);
+      // Add crisp glowing sun highlight inside IBL env dome so car paint & glass show live specular reflections!
+      if (!isRain && !isFog && dayFactor > 0.08) {
+        const sunGlint = new THREE.Mesh(
+          new THREE.SphereGeometry(2.8, 12, 8),
+          new THREE.MeshBasicMaterial({ color: sunColor })
+        );
+        sunGlint.position.copy(sunDir).multiplyScalar(15);
+        envScene.add(sunGlint);
+      }
       if (this.envRenderTarget) this.envRenderTarget.dispose();
       this.envRenderTarget = this.pmremGenerator.fromScene(envScene, 0.04);
       this.scene.environment = this.envRenderTarget.texture;
@@ -2147,6 +2262,15 @@ export class CityEngine {
     const targetWind = this.settings.weather === 'rain' ? 1.0 : this.settings.weather === 'cloudy' ? 0.55 : 0.28;
     this.windStrength += (targetWind - this.windStrength) * Math.min(1, dt * 0.6);
 
+    // Natural vivid double rainbow arcs across the coastal sky during Day, Sunset, Cloudy & post-rain!
+    const daySun = this.skySystem.uniforms.uNightFactor.value < 0.42;
+    const rainbowOpacity = daySun && this.settings.weather !== 'fog'
+      ? this.settings.weather === 'rain'
+        ? 0.28
+        : Math.max(0.46, this.roadWetness * 0.62, this.settings.weather === 'cloudy' ? 0.56 : 0.46)
+      : 0;
+    this.rainbow.setOpacity(rainbowOpacity);
+
     // Animate living palms (wind-scaled!), ocean waves, sky clouds, flocking birds, seated locals & coastal chopper!
     this.skySystem.uniforms.uTime.value = this.elapsed * (0.85 + this.windStrength * 0.7);
     this.oceanSystem.update(
@@ -2154,9 +2278,11 @@ export class CityEngine {
       this.skySystem.uniforms.uSunDir.value,
       this.skySystem.uniforms.uHorizonColor.value,
       this.skySystem.uniforms.uSunColor.value,
-      this.skySystem.uniforms.uNightFactor.value > 0.6
+      this.skySystem.uniforms.uNightFactor.value > 0.6,
+      this.skySystem.uniforms.uDayFactor.value
     );
     this.palmManager.updateWind(this.elapsed * (0.85 + this.windStrength * 1.15));
+    this.treeManager.update(this.elapsed * (0.85 + this.windStrength * 0.75), dt, this.skySystem.uniforms.uNightFactor.value);
     this.wildlife.update(dt, this.elapsed, this.windStrength, this.playerX, this.playerZ, (ev) => this.dispatchWorldEvent(ev));
     this.chopper.update(this.elapsed, dt);
     this.seatedNpcs.forEach((s, i) => s.update(dt, this.elapsed + i, 'sit'));
@@ -2378,58 +2504,89 @@ export class CityEngine {
       (this.keys.has('a') || this.keys.has('arrowleft') ? 1 : 0) +
       this.virtualInput.moveX;
     const wantSprint = this.keys.has('shift') || this.virtualInput.sprint;
-    const moving = Math.hypot(fwd, strafe) > 0.12;
+    const inputLen = Math.hypot(fwd, strafe);
+    const moving = inputLen > 0.1;
     const sprinting = moving && wantSprint && this.stamina > 6;
 
-    if (sprinting) this.stamina = Math.max(0, this.stamina - dt * 22);
-    else this.stamina = Math.min(100, this.stamina + dt * 16);
+    if (sprinting) this.stamina = Math.max(0, this.stamina - dt * 20);
+    else this.stamina = Math.min(100, this.stamina + dt * 18);
 
-    const speed = sprinting ? 11.5 : 6.2;
+    // Smooth inertial velocity: Idle → Walk → Run → Sprint → Natural deceleration stop!
+    const targetSpeed = moving ? (sprinting ? 11.4 : 6.4) : 0;
+    let targetVx = 0;
+    let targetVz = 0;
     if (moving) {
       const sinY = Math.sin(this.camYaw);
       const cosY = Math.cos(this.camYaw);
-      const mx = (-sinY * fwd + cosY * strafe);
-      const mz = (-cosY * fwd - sinY * strafe);
+      const mx = -sinY * fwd + cosY * strafe;
+      const mz = -cosY * fwd - sinY * strafe;
       const len = Math.hypot(mx, mz) || 1;
-      const nx = this.playerX + (mx / len) * speed * dt;
-      const nz = this.playerZ + (mz / len) * speed * dt;
-      const res = this.resolveCollisions(nx, nz, 0.75);
+      targetVx = (mx / len) * targetSpeed;
+      targetVz = (mz / len) * targetSpeed;
+      const desiredHeading = Math.atan2(-mx, -mz);
+      this.playerHeading = lerpAngle(this.playerHeading, desiredHeading, dt * (sprinting ? 10 : 12.5));
+    }
+
+    const accelRate = moving ? 10.5 : 13.0;
+    this.playerVelX += (targetVx - this.playerVelX) * Math.min(1, dt * accelRate);
+    this.playerVelZ += (targetVz - this.playerVelZ) * Math.min(1, dt * accelRate);
+
+    const curSpeed = Math.hypot(this.playerVelX, this.playerVelZ);
+    if (curSpeed > 0.08) {
+      const res = this.resolveCollisions(
+        this.playerX + this.playerVelX * dt,
+        this.playerZ + this.playerVelZ * dt,
+        0.72
+      );
+      if (res.hit) {
+        this.playerVelX *= 0.45;
+        this.playerVelZ *= 0.45;
+      }
       this.playerX = res.x;
       this.playerZ = res.z;
-      const desiredHeading = Math.atan2(-mx, -mz);
-      this.playerHeading = lerpAngle(this.playerHeading, desiredHeading, dt * 12);
 
       this.footstepTimer -= dt;
       if (this.footstepTimer <= 0 && this.playerY <= 0.05) {
         cityAudio.playFootstep();
-        this.footstepTimer = sprinting ? 0.25 : 0.42;
+        this.footstepTimer = Math.max(0.22, Math.min(0.46, 2.55 / Math.max(4, curSpeed)));
       }
     }
 
-    // Jump
-    if ((this.keys.has(' ') || this.virtualInput.jump) && this.playerY <= 0.02) {
+    // Jump takeoff, air fall & soft landing cushion bounce!
+    if ((this.keys.has(' ') || this.virtualInput.jump) && this.playerY <= 0.04) {
       this.playerVelY = 9.8;
+      this.wasAirborne = true;
       cityAudio.playJump();
     }
     this.playerVelY -= 26 * dt;
     this.playerY += this.playerVelY * dt;
     if (this.playerY < 0) {
+      if (this.wasAirborne) {
+        this.wasAirborne = false;
+        this.landTimer = 0.22;
+        cityAudio.playFootstep();
+      }
       this.playerY = 0;
       this.playerVelY = 0;
     }
+    if (this.landTimer > 0) this.landTimer = Math.max(0, this.landTimer - dt);
 
-    this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+    // Subtle soft landing cushion offset so jump→land feels weighty & human
+    const landDip = this.landTimer > 0 ? Math.sin((this.landTimer / 0.22) * Math.PI) * -0.14 : 0;
+    this.playerRig.root.position.set(this.playerX, this.playerY + landDip, this.playerZ);
     this.playerRig.root.rotation.y = this.playerHeading;
     const mode =
       this.entryClipTimer > 0
         ? this.entryClipKind
-        : this.playerY > 0.15
+        : this.playerY > 0.16
           ? 'jump'
-          : sprinting
+          : curSpeed > 8.6
             ? 'sprint'
-            : moving
-              ? 'walk'
-              : 'idle';
+            : curSpeed > 4.6
+              ? 'run'
+              : curSpeed > 0.45
+                ? 'walk'
+                : 'idle';
     this.playerRig.update(dt, this.elapsed, mode, 1 - this.entryClipTimer / 0.45);
   }
 
@@ -2502,6 +2659,49 @@ export class CityEngine {
     }
     v.x = res.x;
     v.z = res.z;
+
+    // Solid vehicle-to-vehicle collision against ALL parked/spawned cars & bikes (zero pass-through!)
+    const myRad = Math.max(v.spec.width, v.spec.length * 0.42) * 0.72;
+    for (const o of this.vehicles) {
+      if (o === v) continue;
+      const oRad = Math.max(o.spec.width, o.spec.length * 0.42) * 0.72;
+      const minDist = myRad + oRad;
+      const dx = v.x - o.x;
+      const dz = v.z - o.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.001 && dist < minDist) {
+        const push = minDist - dist;
+        v.x += (dx / dist) * push;
+        v.z += (dz / dist) * push;
+        if (Math.abs(v.speed) > 4.5) {
+          v.health = Math.max(10, v.health - Math.abs(v.speed) * 0.14);
+          cityAudio.playCrash(Math.abs(v.speed) > 15);
+          v.speed *= -0.22;
+        } else {
+          v.speed *= 0.25;
+        }
+      }
+    }
+
+    // Solid push-out against police cruisers too
+    for (const p of this.policeUnits) {
+      const minDist = myRad + 1.95;
+      const dx = v.x - p.x;
+      const dz = v.z - p.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.001 && dist < minDist) {
+        const push = minDist - dist;
+        v.x += (dx / dist) * push;
+        v.z += (dz / dist) * push;
+        if (Math.abs(v.speed) > 8) this.raiseWanted('Ramming Police Vehicle');
+        if (Math.abs(v.speed) > 4) {
+          cityAudio.playCrash(Math.abs(v.speed) > 14);
+          v.speed *= -0.28;
+        } else {
+          v.speed *= 0.2;
+        }
+      }
+    }
     // Realistic bike lean while turning & car suspension pitch/roll!
     const targetTilt = isBike ? steerInput * speedFactor * 0.42 : steerInput * speedFactor * -0.055;
     const targetPitch = accelInput > 0.1 ? -0.032 : accelInput < -0.1 ? 0.04 : 0;
@@ -2534,9 +2734,11 @@ export class CityEngine {
       this.spawnSmoke(v.x, 1.35, v.z, '#475569');
     }
 
-    // Keep player coordinates synced with vehicle
+    // Keep player coordinates synced & animate the real seated rider/driver live!
     this.playerX = v.x;
     this.playerZ = v.z;
+    this.playerRig.update(dt, this.elapsed, isBike ? 'ride' : 'drive');
+    this.playerRig.head.rotation.y = steerInput * 0.28;
 
     const audioProfile = isBike
       ? 'bike'
@@ -2557,19 +2759,66 @@ export class CityEngine {
   }
 
   private updateTraffic(dt: number) {
-    for (const t of this.traffic) {
+    for (let i = 0; i < this.traffic.length; i++) {
+      const t = this.traffic[i];
       // Obey cycling red lights near intersections!
-      let stoppedAtLight = false;
+      let mustStop = false;
       if (t.axis !== this.greenAxis) {
         for (const rc of ROAD_COORDS) {
           const dAhead = (rc - t.pos) * t.dir;
-          if (dAhead > 10 && dAhead < 19) {
-            stoppedAtLight = true;
+          if (dAhead > 9.5 && dAhead < 19.5) {
+            mustStop = true;
             break;
           }
         }
       }
-      if (!stoppedAtLight) {
+      // Keep realistic following distance behind cars in the same lane (no overlapping!)
+      const tx = t.axis === 'x' ? t.pos : t.laneCoord - t.dir * 4.1;
+      const tz = t.axis === 'x' ? t.laneCoord + t.dir * 4.1 : t.pos;
+      if (!mustStop) {
+        for (let j = 0; j < this.traffic.length; j++) {
+          if (i === j) continue;
+          const o = this.traffic[j];
+          if (o.axis === t.axis && o.laneCoord === t.laneCoord && o.dir === t.dir) {
+            const gap = (o.pos - t.pos) * t.dir;
+            if (gap > 0 && gap < 12.2) {
+              mustStop = true;
+              break;
+            }
+          } else if (o.axis !== t.axis) {
+            // Stop before perpendicular cross-traffic so cars NEVER cross through each other in intersections!
+            const ox = o.mesh.position.x;
+            const oz = o.mesh.position.z;
+            const dToOther = Math.hypot(ox - tx, oz - tz);
+            if (dToOther < 11.2) {
+              const fwdToOther = t.axis === 'x' ? (ox - tx) * t.dir : (oz - tz) * t.dir;
+              if (fwdToOther > 0.5 && fwdToOther < 10.5) {
+                mustStop = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      // Stop smoothly if player character, player car, or any parked car is right ahead in lane!
+      if (!mustStop) {
+        for (const pv of this.vehicles) {
+          const fwdDist = t.axis === 'x' ? (pv.x - tx) * t.dir : (pv.z - tz) * t.dir;
+          const latDist = t.axis === 'x' ? Math.abs(pv.z - tz) : Math.abs(pv.x - tx);
+          if (fwdDist > 1.5 && fwdDist < 10.8 && latDist < 3.1) {
+            mustStop = true;
+            break;
+          }
+        }
+      }
+      if (!mustStop && this.mode === 'playing' && !this.activeVehicle) {
+        const fwdDist = t.axis === 'x' ? (this.playerX - tx) * t.dir : (this.playerZ - tz) * t.dir;
+        const latDist = t.axis === 'x' ? Math.abs(this.playerZ - tz) : Math.abs(this.playerX - tx);
+        if (fwdDist > 2 && fwdDist < 10.5 && latDist < 2.6) {
+          mustStop = true;
+        }
+      }
+      if (!mustStop) {
         t.pos += t.dir * t.speed * dt;
         if (t.pos > 180) t.pos = -180;
         if (t.pos < -180) t.pos = 180;
@@ -2577,18 +2826,49 @@ export class CityEngine {
       if (t.axis === 'x') t.mesh.position.set(t.pos, 0, t.laneCoord + t.dir * 4.1);
       else t.mesh.position.set(t.laneCoord - t.dir * 4.1, 0, t.pos);
 
-      // Gentle bumper collision against active vehicle (+ raises Wanted Level on hard rams!)
+      // Solid bumper push-out collision against active vehicle (+ raises Wanted Level on hard rams!)
       if (this.mode === 'playing' && this.activeVehicle) {
-        const d = Math.hypot(t.mesh.position.x - this.activeVehicle.x, t.mesh.position.z - this.activeVehicle.z);
-        if (d < t.halfWid + this.activeVehicle.spec.width * 0.72 + 1.2) {
-          if (Math.abs(this.activeVehicle.speed) > 14) {
+        const av = this.activeVehicle;
+        const minDist = t.halfWid + Math.max(av.spec.width, av.spec.length * 0.42) * 0.72 + 0.5;
+        const dx = av.x - t.mesh.position.x;
+        const dz = av.z - t.mesh.position.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.001 && d < minDist) {
+          const push = minDist - d;
+          av.x += (dx / d) * push;
+          av.z += (dz / d) * push;
+          if (Math.abs(av.speed) > 14) {
             this.raiseWanted();
           }
-          this.activeVehicle.speed *= -0.35;
-          cityAudio.playCrash(Math.abs(this.activeVehicle.speed) > 10);
+          av.speed *= -0.3;
+          cityAudio.playCrash(Math.abs(av.speed) > 8);
         }
       }
     }
+  }
+
+  public triggerCrimeEvent(crime = 'Speeding Violation') {
+    this.raiseWanted(crime);
+    this.emitHud();
+  }
+
+  public getPoliceDebugState() {
+    return {
+      wantedLevel: this.wantedLevel,
+      busted: this.busted,
+      jailActive: Boolean(this.jailState?.active),
+      jailRemainingSec: this.jailState?.remainingSec ?? 0,
+      policeStatus: this.policeStatus,
+      policeSearching: this.policeSearching,
+      playerX: Number(this.playerX.toFixed(1)),
+      playerZ: Number(this.playerZ.toFixed(1)),
+      policeUnits: this.policeUnits.map((u) => ({
+        x: Number(u.x.toFixed(1)),
+        z: Number(u.z.toFixed(1)),
+        chasing: u.chasing,
+        doorOpen: Number((u.rig.doorPivot?.rotation.y ?? 0).toFixed(2)),
+      })),
+    };
   }
 
   private raiseWanted(crime = 'Vehicle Collision') {
@@ -2628,14 +2908,31 @@ export class CityEngine {
       let tx: number;
       let tz: number;
       if (p.chasing) {
-        tx = px;
-        tz = pz;
-        p.speed = Math.min(34, 15 + this.wantedLevel * 3.8);
+        if (dToPlayer < 62) {
+          // Live line-of-sight: update last known suspect coordinates!
+          this.lastKnownPlayerX = px;
+          this.lastKnownPlayerZ = pz;
+          this.policeSearching = false;
+          tx = px;
+          tz = pz;
+          p.speed = dToPlayer < 8.5 ? 0 : Math.min(34, 15 + this.wantedLevel * 3.8);
+          if (p.rig.doorPivot) {
+            p.rig.doorPivot.rotation.y += ((dToPlayer < 8.5 ? 0.95 : 0) - p.rig.doorPivot.rotation.y) * Math.min(1, dt * 6);
+          }
+        } else {
+          // Out of sight: search player's last known location instead of teleporting/cheating!
+          this.policeSearching = true;
+          tx = this.lastKnownPlayerX;
+          tz = this.lastKnownPlayerZ;
+          p.speed = 18;
+          if (p.rig.doorPivot) p.rig.doorPivot.rotation.y *= Math.max(0, 1 - dt * 6);
+        }
       } else {
         const rc = ROAD_COORDS[p.patrolTargetIdx % ROAD_COORDS.length];
         tx = rc;
         tz = ROAD_COORDS[(p.patrolTargetIdx + 1) % ROAD_COORDS.length];
         p.speed = 11.5;
+        if (p.rig.doorPivot) p.rig.doorPivot.rotation.y *= Math.max(0, 1 - dt * 6);
         if (Math.hypot(tx - p.x, tz - p.z) < 8) {
           p.patrolTargetIdx = (p.patrolTargetIdx + 1) % ROAD_COORDS.length;
         }
@@ -2652,6 +2949,18 @@ export class CityEngine {
       const col = this.resolveCollisions(nx, nz, 1.8);
       p.x = col.x;
       p.z = col.z;
+      // Separate police units from each other so cruisers never overlap during pursuits!
+      for (const op of this.policeUnits) {
+        if (op === p) continue;
+        const dx = p.x - op.x;
+        const dz = p.z - op.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.001 && d < 5.8) {
+          const push = (5.8 - d) * 0.5;
+          p.x += (dx / d) * push;
+          p.z += (dz / d) * push;
+        }
+      }
       p.rig.group.position.set(p.x, 0, p.z);
       p.rig.group.rotation.y = p.heading;
       p.rig.wheels.forEach((w) => {
@@ -2663,12 +2972,17 @@ export class CityEngine {
 
     if (this.wantedLevel > 0 && this.mode === 'playing' && !this.busted) {
       const playerSpeed = this.activeVehicle ? Math.abs(this.activeVehicle.speed) : 0;
+      if (this.policeSearching) {
+        this.policeStatus = `Searching last known location • Evading ★${this.wantedLevel}`;
+      }
       if (closestDist > 56) {
         this.evadeTimer += dt;
         if (this.evadeTimer >= 8) {
           this.evadeTimer = 0;
           this.wantedLevel--;
           if (this.wantedLevel === 0) {
+            this.policeSearching = false;
+            this.policeStatus = null;
             this.cash += 300;
             this.cb.onCashGain(300);
             this.showToast('ESCAPED POLICE! +$300', '#22c55e');
@@ -2722,8 +3036,34 @@ export class CityEngine {
     for (const n of this.npcs) {
       const nx = n.axis === 'x' ? n.pos : n.sidewalkCoord;
       const nz = n.axis === 'z' ? n.pos : n.sidewalkCoord;
-      const carNear = Math.hypot(nx - vx, nz - vz) < 8;
-      if (!carNear) {
+      const playerCarNear = Math.hypot(nx - vx, nz - vz) < 10.5;
+
+      // Stop safely at curb before road crossings if cross-traffic has green OR any car is close!
+      let waitAtCurb = false;
+      for (const rc of ROAD_COORDS) {
+        const dAhead = (rc - n.pos) * n.dir;
+        if (dAhead > 8.2 && dAhead < 11.4) {
+          const crossAxis = n.axis === 'x' ? 'z' : 'x';
+          if (this.greenAxis === crossAxis) {
+            waitAtCurb = true;
+            break;
+          }
+          // Check if any moving traffic car is approaching this crossing
+          for (const t of this.traffic) {
+            const tx = t.mesh.position.x;
+            const tz = t.mesh.position.z;
+            if (Math.hypot(tx - nx, tz - nz) < 18) {
+              waitAtCurb = true;
+              break;
+            }
+          }
+          if (waitAtCurb) break;
+        }
+      }
+
+      // Also stop if standing very close to an active vehicle anywhere
+      const shouldWait = playerCarNear || waitAtCurb;
+      if (!shouldWait) {
         n.pos += n.dir * n.speed * dt;
         if (n.pos > 140 || n.pos < -140) n.dir = (n.dir * -1) as 1 | -1;
       }
@@ -2734,7 +3074,7 @@ export class CityEngine {
         n.rig.root.position.set(n.sidewalkCoord, 0.14, n.pos);
         n.rig.root.rotation.y = n.dir > 0 ? Math.PI : 0;
       }
-      n.rig.update(dt, this.elapsed, carNear ? 'idle' : 'walk');
+      n.rig.update(dt, this.elapsed, shouldWait ? 'idle' : 'walk');
     }
   }
 
@@ -2835,6 +3175,24 @@ export class CityEngine {
         attr.setXYZ(i + 1, x - 0.18, y - 1.5, z);
       }
       attr.needsUpdate = true;
+      // Expanding ground splash ripples during rain
+      for (const sp of this.splashPool) {
+        if (sp.life <= 0) {
+          if (Math.random() < dt * 6) {
+            sp.life = 0.42;
+            sp.mesh.position.set(px + (Math.random() - 0.5) * 32, 0.06, pz + (Math.random() - 0.5) * 32);
+            sp.mesh.scale.setScalar(0.35);
+            sp.mesh.visible = true;
+          }
+        } else {
+          sp.life -= dt;
+          sp.mesh.scale.addScalar(dt * 3.8);
+          (sp.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, sp.life * 0.9);
+          if (sp.life <= 0) sp.mesh.visible = false;
+        }
+      }
+    } else {
+      for (const sp of this.splashPool) if (sp.mesh.visible) sp.mesh.visible = false;
     }
   }
 
@@ -2885,8 +3243,26 @@ export class CityEngine {
       const baseHeight = this.inHeli ? 4.8 : this.activeVehicle ? (isWide ? 5.2 : 2.9) : 1.75;
 
       const cosP = Math.cos(this.camPitch);
-      const tx = px + Math.sin(this.camYaw) * cosP * dist;
-      const tz = pz + Math.cos(this.camYaw) * cosP * dist;
+      let tx = px + Math.sin(this.camYaw) * cosP * dist;
+      let tz = pz + Math.cos(this.camYaw) * cosP * dist;
+
+      // Wall-collision camera ray-march so orbiting near buildings never clips inside walls!
+      const raySteps = 8;
+      for (let s = 1; s <= raySteps; s++) {
+        const f = s / raySteps;
+        const sx = px + (tx - px) * f;
+        const sz = pz + (tz - pz) * f;
+        const blocked = this.colliders.some(
+          (b) => sx > b.minX - 0.5 && sx < b.maxX + 0.5 && sz > b.minZ - 0.5 && sz < b.maxZ + 0.5
+        );
+        if (blocked) {
+          const safe = Math.max(0.28, (s - 1) / raySteps);
+          tx = px + (tx - px) * safe;
+          tz = pz + (tz - pz) * safe;
+          break;
+        }
+      }
+
       // Ground-safe camera floor clamp so looking up at sunset/sky never clips underground!
       const ty = Math.max(0.68, py + baseHeight + Math.sin(this.camPitch) * dist * 0.52);
 
@@ -2895,10 +3271,11 @@ export class CityEngine {
       this.camera.lookAt(this.camLookPos);
     }
 
-    // Dynamic FOV boost at high driving speed
+    // Dynamic FOV boost at high driving speed OR sprinting on foot!
+    const footSpeed = !this.activeVehicle && !this.inHeli ? Math.hypot(this.playerVelX, this.playerVelZ) : 0;
     const targetFov = this.activeVehicle
       ? 60 + (Math.abs(this.activeVehicle.speed) / this.activeVehicle.spec.maxSpeed) * 16
-      : 60;
+      : 60 + Math.min(1, Math.max(0, (footSpeed - 5.5) / 6.0)) * 7.5;
     if (Math.abs(this.camera.fov - targetFov) > 0.15) {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 5);
       this.camera.updateProjectionMatrix();
@@ -2923,16 +3300,19 @@ export class CityEngine {
   private emitHud() {
     const px = this.inHeli ? this.heliX : this.activeVehicle ? this.activeVehicle.x : this.playerX;
     const pz = this.inHeli ? this.heliZ : this.activeVehicle ? this.activeVehicle.z : this.playerZ;
-    const nearest = !this.activeVehicle && !this.inHeli ? this.findNearestVehicle(5.6) : null;
+    const nearest = !this.activeVehicle && !this.inHeli ? this.findNearestVehicle(7.2) : null;
     const nearestNpc = !this.activeVehicle && !this.inHeli && !this.activeSocialNpcId ? this.findNearestFemaleNpc(4.8) : null;
     const nearHeli = !this.activeVehicle && !this.inHeli && Math.hypot(px - this.heliX, pz - this.heliZ) < 9 && this.heliY < 4;
 
     let promptText: string | null = null;
-    if (nearHeli) promptText = 'Press E to fly Sky Chopper';
-    else if (nearest) promptText = `Press E to drive ${nearest.spec.name}`;
-    else if (nearestNpc) promptText = `Press E to talk to ${nearestNpc.name} (${nearestNpc.age})`;
-    else if (Math.hypot(px - -88, pz - -26) < 22) promptText = 'Press F for Auto Garage / Repair';
-    else if (Math.hypot(px - 88, pz - -24) < 20 && this.activeVehicle) promptText = 'Press F to Refuel & Repair';
+    if (this.inHeli) promptText = 'E|GET OUT • Sky Chopper';
+    else if (this.activeVehicle) {
+      promptText = `E|${isBikeCategory(this.activeVehicle.spec.category) ? 'GET OFF' : 'GET OUT'} • ${this.activeVehicle.spec.name}`;
+    } else if (nearHeli) promptText = 'E|FLY • Sky Chopper';
+    else if (nearest) promptText = `E|${isBikeCategory(nearest.spec.category) ? 'GET ON' : 'GET IN'} • ${nearest.spec.name}`;
+    else if (nearestNpc) promptText = `E|TALK • ${nearestNpc.name}`;
+    else if (Math.hypot(px - -88, pz - -26) < 22) promptText = 'F|Auto Garage';
+    else if (Math.hypot(px - 88, pz - -24) < 20 && this.activeVehicle) promptText = 'F|Refuel & Repair';
 
     const speedKmh = this.inHeli
       ? Math.round(Math.abs(this.heliSpeed) * 3.6)
@@ -3050,6 +3430,7 @@ export class CityEngine {
     this.ro.disconnect();
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('pointermove', this.onPointerMove);

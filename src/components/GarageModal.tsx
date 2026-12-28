@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Check, Lock, Palette, Play, X } from 'lucide-react';
-import { isBikeCategory, VEHICLES } from '@/data/catalog';
+import { getVehicleById, isBikeCategory, VEHICLES } from '@/data/catalog';
 import { useCityStore } from '@/store/useCityStore';
 import { PaintFinish, VehicleCustomOptions } from '@/game/models/vehicleModels';
+import { VehiclePreview3D } from '@/components/VehiclePreview3D';
 
 interface GarageModalProps {
   onClose: () => void;
@@ -16,6 +17,8 @@ export function GarageModal({ onClose, onSpawn }: GarageModalProps) {
   const [tab, setTab] = useState<'all' | 'supercars' | 'luxury' | 'suvs' | 'bikes'>('all');
   const [paintColor, setPaintColor] = useState<string | null>(null);
   const [finish, setFinish] = useState<PaintFinish>('metallic');
+  const [previewId, setPreviewId] = useState<string>(selectedVehicleId);
+  const previewSpec = getVehicleById(previewId);
 
   const carsCount = VEHICLES.filter((v) => !isBikeCategory(v.category)).length;
   const bikesCount = VEHICLES.filter((v) => isBikeCategory(v.category)).length;
@@ -81,6 +84,34 @@ export function GarageModal({ onClose, onSpawn }: GarageModalProps) {
           </div>
         </div>
 
+        {/* Live Interactive 3D Rotating Vehicle Showroom Turntable */}
+        <div className="mb-4 grid gap-3 md:grid-cols-[1fr_240px]">
+          <VehiclePreview3D vehicleId={previewId} paintColor={paintColor} finish={finish} />
+          <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#091629]/85 p-3.5">
+            <div>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#48D8FF]">
+                {previewSpec.category.replace('_', ' ')} • 3D Preview
+              </span>
+              <h3 className="font-display text-2xl font-bold text-white">{previewSpec.name}</h3>
+              <p className="mt-1 text-[11px] leading-snug text-[#A9B8CC]">{previewSpec.description}</p>
+            </div>
+            <div className="mt-3 space-y-1 text-[10px] font-bold text-slate-300">
+              <div className="flex justify-between">
+                <span>Top Speed</span>
+                <span className="text-[#48D8FF]">{Math.round(previewSpec.maxSpeed * 3.6)} km/h</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Acceleration</span>
+                <span className="text-[#00C875]">{previewSpec.accel} m/s²</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Handling</span>
+                <span className="text-amber-300">{previewSpec.handling.toFixed(1)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
         {/* Live Paint & Finish Customization Bar */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/65 px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -132,8 +163,10 @@ export function GarageModal({ onClose, onSpawn }: GarageModalProps) {
             return (
               <div
                 key={v.id}
-                className={`flex flex-col rounded-xl border p-4 transition hover:-translate-y-1 ${
-                  active ? 'border-sky-400 bg-sky-400/10' : 'border-white/15 bg-slate-900/75 hover:border-sky-400/50'
+                onMouseEnter={() => setPreviewId(v.id)}
+                onClick={() => setPreviewId(v.id)}
+                className={`flex cursor-pointer flex-col rounded-xl border p-4 transition hover:-translate-y-1 ${
+                  previewId === v.id ? 'border-[#48D8FF] bg-[#48D8FF]/12' : active ? 'border-sky-400 bg-sky-400/10' : 'border-white/15 bg-slate-900/75 hover:border-sky-400/50'
                 }`}
               >
                 <div className="flex items-start justify-between">
