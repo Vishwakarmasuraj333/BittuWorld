@@ -280,7 +280,6 @@ export default function App() {
 
       {pendingStartAction && (
         <VideoLoadingScreen
-          durationMs={5000}
           onComplete={() => {
             const run = pendingStartAction;
             setPendingStartAction(null);
