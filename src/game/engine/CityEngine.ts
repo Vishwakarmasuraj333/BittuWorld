@@ -199,6 +199,16 @@ export class CityEngine {
   private ambientLight: THREE.AmbientLight;
   private lampBulbs: THREE.MeshBasicMaterial[] = [];
   private lampFlares: THREE.Sprite[] = [];
+  private lampPools: THREE.Mesh[] = [];
+  private lampPoolGeo = new THREE.PlaneGeometry(14, 14);
+  private lampPoolMat = new THREE.MeshBasicMaterial({
+    map: createGlowSpriteTex('#fef3c7', '#f59e0b'),
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  private nightReflectors: THREE.MeshBasicMaterial[] = [];
   private windowMaterials: THREE.MeshStandardMaterial[] = [];
   private roadMaterials: THREE.MeshStandardMaterial[] = [];
   private rainPoints: THREE.LineSegments;
@@ -1030,7 +1040,7 @@ export class CityEngine {
         this.scene.add(mesh);
       }
     });
-    // Crosswalk intersections & real cycling Traffic Signals
+    // Crosswalk intersections, cycling Traffic Signals & rich mid-block Night Road Streetlights!
     ROAD_COORDS.forEach((rx) => {
       ROAD_COORDS.forEach((rz) => {
         const inter = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_WIDTH, ROAD_WIDTH), crossMat);
@@ -1043,6 +1053,31 @@ export class CityEngine {
         this.addTrafficLight(rx - ROAD_WIDTH * 0.5 - 1.4, rz - ROAD_WIDTH * 0.5 - 1.4, 'x');
         this.addTrafficLight(rx + ROAD_WIDTH * 0.5 + 1.4, rz - ROAD_WIDTH * 0.5 - 1.4, 'z');
       });
+    });
+
+    // Mid-block streetlights & glowing amber/cyan road-stud reflectors along ALL roads (epic Night lighting!)
+    const studGeo = new THREE.BoxGeometry(0.28, 0.05, 0.28);
+    const studAmberMat = new THREE.MeshBasicMaterial({ color: '#f59e0b' });
+    const studCyanMat = new THREE.MeshBasicMaterial({ color: '#38bdf8' });
+    this.nightReflectors.push(studAmberMat, studCyanMat);
+    ROAD_COORDS.forEach((r) => {
+      [-88, 0, 88].forEach((m) => {
+        // Horizontal mid-block lamps (north & south curb)
+        this.addStreetlight(m - 14, r - ROAD_WIDTH * 0.5 - 1.3);
+        this.addStreetlight(m + 14, r + ROAD_WIDTH * 0.5 + 1.3);
+        // Vertical mid-block lamps
+        this.addStreetlight(r + ROAD_WIDTH * 0.5 + 1.3, m);
+      });
+      // Glowing cat's-eye road reflectors every 14m along main lanes
+      for (let p = -140; p <= 140; p += 16) {
+        if (ROAD_COORDS.some((rc) => Math.abs(p - rc) < 9)) continue;
+        const sH = new THREE.Mesh(studGeo, r === 132 ? studCyanMat : studAmberMat);
+        sH.position.set(p, 0.045, r);
+        this.scene.add(sH);
+        const sV = new THREE.Mesh(studGeo, studAmberMat);
+        sV.position.set(r, 0.045, p);
+        this.scene.add(sV);
+      }
     });
 
     // City blocks between roads (-88, 0, 88)
@@ -1605,15 +1640,23 @@ export class CityEngine {
       new THREE.SpriteMaterial({
         map: createGlowSpriteTex('#fffbeb', '#f59e0b'),
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.85,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
     );
     flare.position.set(x - 1.05, 7.36, z);
-    flare.scale.set(4.5, 4.5, 1);
+    flare.scale.set(6.2, 6.2, 1);
     this.scene.add(flare);
     this.lampFlares.push(flare);
+
+    // Warm golden light-pool decal cast onto asphalt road beneath every streetlight (zero FPS cost!)
+    const pool = new THREE.Mesh(this.lampPoolGeo, this.lampPoolMat);
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(x - 1.05, 0.055, z);
+    pool.visible = false;
+    this.scene.add(pool);
+    this.lampPools.push(pool);
   }
 
   /** Populates Sunset Boulevard with benches, seated NPCs, potted tropical plants, hydrants & bus stops */
@@ -2380,24 +2423,29 @@ export class CityEngine {
     // Crisp sunlit daytime shadows vs warm golden directional light at sunset!
     this.sunLight.position.set(sunDir.x * 165, Math.max(20, sunDir.y * 165), sunDir.z * 165);
     this.sunLight.color.copy(sunColor);
-    this.sunLight.intensity = isRain ? 0.55 : isCloudy ? 1.05 : 0.22 + dayFactor * 2.05 + goldenFactor * 1.1;
-    this.ambientLight.color.copy(horizonColor).lerp(new THREE.Color('#ffffff'), 0.42);
-    this.ambientLight.intensity = 0.26 + dayFactor * 0.34 + goldenFactor * 0.14;
-    this.hemiLight.color.copy(topColor).lerp(new THREE.Color('#e0f2fe'), dayFactor * 0.3);
-    this.hemiLight.groundColor.set(goldenFactor > 0.3 ? '#8c5e3c' : dayFactor > 0.45 ? '#8a7a64' : '#3a424d');
-    this.hemiLight.intensity = 0.68 + dayFactor * 0.24;
+    this.sunLight.intensity = isRain ? 0.55 : isCloudy ? 1.05 : 0.28 + dayFactor * 2.05 + goldenFactor * 1.1;
+    this.ambientLight.color.copy(horizonColor).lerp(new THREE.Color(nightFactor > 0.5 ? '#93c5fd' : '#ffffff'), 0.42);
+    this.ambientLight.intensity = 0.36 + dayFactor * 0.34 + goldenFactor * 0.14;
+    this.hemiLight.color.copy(topColor).lerp(new THREE.Color(nightFactor > 0.5 ? '#38bdf8' : '#e0f2fe'), dayFactor * 0.3 + nightFactor * 0.18);
+    this.hemiLight.groundColor.set(goldenFactor > 0.3 ? '#8c5e3c' : dayFactor > 0.45 ? '#8a7a64' : '#334155');
+    this.hemiLight.intensity = 0.72 + dayFactor * 0.24;
 
     // Restrain bloom in bright sunny daylight so whites stay crisp, glow richer at sunset/night!
     if (this.settings.quality !== 'low') {
       const qBoost = this.settings.quality === 'ultra' ? 0.08 : this.settings.quality === 'high' ? 0.0 : -0.06;
-      this.bloomPass.strength = Math.max(0.08, (dayFactor > 0.55 && !isRain ? 0.14 : 0.24) + qBoost);
+      this.bloomPass.strength = Math.max(0.08, (dayFactor > 0.55 && !isRain ? 0.14 : nightFactor > 0.5 ? 0.32 : 0.24) + qBoost);
     }
 
     const lightsOn = this.headlightsOverride !== null ? this.headlightsOverride : dayFactor < 0.48 || isRain || isFog;
     this.lampBulbs.forEach((m) => m.color.set(lightsOn ? '#fde047' : '#e2e8f0'));
     this.lampFlares.forEach((sp) => (sp.visible = lightsOn));
+    this.lampPools.forEach((pl) => (pl.visible = lightsOn));
+    this.lampPoolMat.opacity = nightFactor > 0.5 ? 0.52 : 0.34;
+    this.nightReflectors.forEach((rm, i) => {
+      rm.color.set(lightsOn ? (i === 1 ? '#38bdf8' : '#fbbf24') : '#64748b');
+    });
     this.windowMaterials.forEach((wm) => {
-      wm.emissiveIntensity = lightsOn ? 0.78 : 0.16;
+      wm.emissiveIntensity = lightsOn ? 0.88 : 0.16;
     });
     this.vehicles.forEach((v) => {
       v.rig.headlightCones.forEach((c) => (c.visible = lightsOn));
