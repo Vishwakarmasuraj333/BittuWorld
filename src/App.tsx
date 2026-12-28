@@ -5,6 +5,7 @@ import { LiveHudSnapshot, MissionDef, FemaleNpcProfile } from '@/types/world';
 import { COLLECTIBLE_SPOTS, isBikeCategory, MISSIONS, VEHICLES } from '@/data/catalog';
 import { MainMenu, GameStartMode } from '@/components/MainMenu';
 import { CinematicIntro } from '@/components/CinematicIntro';
+import { VideoLoadingScreen } from '@/components/VideoLoadingScreen';
 import { BittuLogo } from '@/components/BittuLogo';
 import { Hud } from '@/components/Hud';
 import { GarageModal } from '@/components/GarageModal';
@@ -85,6 +86,7 @@ export default function App() {
     return window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820;
   });
   const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
+  const [pendingStartAction, setPendingStartAction] = useState<(() => void) | null>(null);
 
   useEffect(() => {
     const onResize = () => {
@@ -200,15 +202,22 @@ export default function App() {
     engineRef.current?.setCash(store.cash);
   }, [store.cash]);
 
-  const startNewGame = () => {
+  const launchWithVideoLoading = (afterLoad: () => void) => {
     setModal(null);
-    engineRef.current?.respawnPlayer();
-    engineRef.current?.setMode('playing');
+    setPendingStartAction(() => afterLoad);
+  };
+
+  const startNewGame = () => {
+    launchWithVideoLoading(() => {
+      engineRef.current?.respawnPlayer();
+      engineRef.current?.setMode('playing');
+    });
   };
 
   const continueGame = () => {
-    setModal(null);
-    engineRef.current?.setMode('playing');
+    launchWithVideoLoading(() => {
+      engineRef.current?.setMode('playing');
+    });
   };
 
   const startMission = (m: MissionDef) => {
@@ -217,15 +226,16 @@ export default function App() {
   };
 
   const handleSelectMode = (mode: GameStartMode) => {
-    setModal(null);
-    if (mode === 'social') {
-      engineRef.current?.teleportTo(0, 146, Math.PI, 'Beach Club & Social District');
-    } else if (mode === 'police') {
-      engineRef.current?.teleportTo(-88, -72, 0, 'Metro Police Station HQ');
-    } else {
-      engineRef.current?.respawnPlayer();
-    }
-    engineRef.current?.setMode('playing');
+    launchWithVideoLoading(() => {
+      if (mode === 'social') {
+        engineRef.current?.teleportTo(0, 146, Math.PI, 'Beach Club & Social District');
+      } else if (mode === 'police') {
+        engineRef.current?.teleportTo(-88, -72, 0, 'Metro Police Station HQ');
+      } else {
+        engineRef.current?.respawnPlayer();
+      }
+      engineRef.current?.setMode('playing');
+    });
   };
 
   const toggleMute = () => {
@@ -256,7 +266,18 @@ export default function App() {
         <CinematicIntro onDone={finishIntro} />
       )}
 
-      {hud.mode === 'menu' && !modal && !showIntro && (
+      {pendingStartAction && (
+        <VideoLoadingScreen
+          durationMs={5000}
+          onComplete={() => {
+            const run = pendingStartAction;
+            setPendingStartAction(null);
+            run();
+          }}
+        />
+      )}
+
+      {hud.mode === 'menu' && !modal && !showIntro && !pendingStartAction && (
         <MainMenu
           hasSave={store.hasSave}
           cash={store.cash}
