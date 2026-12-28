@@ -114,7 +114,16 @@ export function SettingsModal({ onClose, onApply }: SettingsModalProps) {
               type="checkbox"
               checked={settings.showTouchControls}
               onChange={(e) => patch({ showTouchControls: e.target.checked })}
-              className="h-4 w-4 accent-amber-400"
+              className="h-4 w-4 accent-sky-400"
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-300">
+            <span>Reduced Motion</span>
+            <input
+              type="checkbox"
+              checked={Boolean(settings.reducedMotion)}
+              onChange={(e) => patch({ reducedMotion: e.target.checked })}
+              className="h-4 w-4 accent-sky-400"
             />
           </label>
         </div>

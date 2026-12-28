@@ -48,6 +48,9 @@ export function MapModal({ minimap, onSetWaypoint, onClearWaypoint, onClose }: M
         <div className="overflow-hidden rounded-xl border-2 border-sky-500/40 bg-slate-900">
           <svg viewBox={`0 0 ${size} ${size}`} onClick={handleClick} className="h-auto w-full cursor-crosshair">
             <rect width={size} height={size} fill="#1e293b" />
+            {/* Countryside & Industrial Wings */}
+            <rect x={0} y={0} width={toMap(-146)} height={toMap(148)} fill="#365314" opacity={0.55} />
+            <rect x={toMap(146)} y={0} width={size - toMap(146)} height={toMap(148)} fill="#334155" opacity={0.75} />
             <rect x={0} y={toMap(146)} width={size} height={38} fill="#d6b989" />
             <rect x={0} y={toMap(182)} width={size} height={90} fill="#0284c7" />
             <rect x={toMap(-34)} y={toMap(-34)} width={toMap(34) - toMap(-34)} height={toMap(34) - toMap(-34)} fill="#15803d" rx={6} />
@@ -70,6 +73,9 @@ export function MapModal({ minimap, onSetWaypoint, onClearWaypoint, onClose }: M
             ))}
             {minimap.vehicles.filter((v) => !v.isTraffic).map((v, i) => (
               <rect key={i} x={toMap(v.x) - 4} y={toMap(v.z) - 4} width={8} height={8} fill="#38bdf8" rx={2} />
+            ))}
+            {minimap.police.map((p, i) => (
+              <circle key={`pol-${i}`} cx={toMap(p.x)} cy={toMap(p.z)} r={5.5} fill={p.chasing ? '#ef4444' : '#60a5fa'} stroke="#ffffff" strokeWidth={1.5} />
             ))}
             {minimap.waypoint && (
               <g>

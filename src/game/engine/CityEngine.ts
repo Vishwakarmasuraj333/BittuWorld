@@ -1,12 +1,20 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
+  ArrestRecord,
   CitySettings,
+  FemaleNpcProfile,
   GameMode,
+  JailState,
   LiveHudSnapshot,
   MissionDef,
   VehicleSpec,
   WeatherType,
 } from '@/types/world';
+import { FEMALE_NPCS } from '@/data/socialCatalog';
 import {
   CITY_POIS,
   CITY_SIZE,
@@ -21,15 +29,32 @@ import {
 } from '@/data/catalog';
 import { cityAudio } from '@/game/audio/CityAudio';
 import { buildCharacterModel, PlayerRig } from '@/game/models/characterModel';
-import { buildCityBusModel, buildVehicleModel, VehicleRig } from '@/game/models/vehicleModels';
+import { buildCityBusModel, buildVehicleModel, VehicleCustomOptions, VehicleRig } from '@/game/models/vehicleModels';
 import {
   createBuildingFacadeTex,
   createCrosswalkTex,
+  createGlowSpriteTex,
   createGrassTex,
-  createRoadTexture,
-  createSidewalkTex,
+  createRoadTextureSet,
+  createSandTex,
+  createSidewalkTextureSet,
   createSignTex,
 } from '@/game/textures/cityTextures';
+import {
+  ChopperRig,
+  createCoastalChopper,
+  createOceanWater,
+  createPalmManager,
+  createSkyDome,
+  OceanSystem,
+  PalmManager,
+  SkySystem,
+} from '@/game/environment/tropicalEnvironment';
+import {
+  createWildlifeSystem,
+  WildlifeSystem,
+  WorldEventName,
+} from '@/game/environment/wildlifeSystem';
 
 interface AABB {
   minX: number;
@@ -83,6 +108,16 @@ interface SmokeParticle {
   active: boolean;
 }
 
+interface PoliceUnit {
+  rig: VehicleRig;
+  x: number;
+  z: number;
+  heading: number;
+  speed: number;
+  patrolTargetIdx: number;
+  chasing: boolean;
+}
+
 export interface EngineCallbacks {
   onHud: (snapshot: LiveHudSnapshot) => void;
   onCashGain: (amount: number) => void;
@@ -92,6 +127,8 @@ export interface EngineCallbacks {
   onHealthChange: (hp: number) => void;
   onOpenMap: () => void;
   onOpenGarage: () => void;
+  onOpenSocial: (npc: FemaleNpcProfile) => void;
+  onArrest: (record: ArrestRecord) => void;
   onTogglePause: () => void;
 }
 
@@ -103,28 +140,57 @@ export interface VirtualInputState {
   handbrake: boolean;
 }
 
-const CAMERA_MODES = ['Chase', 'Wide', 'Hood'] as const;
+const CAMERA_MODES = ['Chase', 'Wide', 'Hood', 'Cockpit', 'Orbit'] as const;
+
+function wrapAngle(a: number): number {
+  let d = a % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function lerpAngle(current: number, target: number, alpha: number): number {
+  return current + wrapAngle(target - current) * Math.min(1, alpha);
+}
 
 export class CityEngine {
   private container: HTMLElement;
   private cb: EngineCallbacks;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer;
+  private bloomPass: UnrealBloomPass;
+  private pmremGenerator: THREE.PMREMGenerator;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private lastEnvBucket = -1;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private skySystem: SkySystem;
+  private oceanSystem: OceanSystem;
+  private palmManager: PalmManager;
+  private wildlife: WildlifeSystem;
+  private chopper: ChopperRig;
+  private roadWetness = 0; // 0 = dry, 1 = soaked (smoothly wets in rain & dries afterward!)
+  private windStrength = 0.35; // 0..1 dynamic wind coupled to weather
+  private lastDayPhase: 'day' | 'sunset' | 'night' = 'sunset';
+  private lastWeatherEv: WeatherType = 'sunny';
+  private worldEventLog: Array<{ event: WorldEventName; at: string }> = [];
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private ambientLight: THREE.AmbientLight;
   private lampBulbs: THREE.MeshBasicMaterial[] = [];
+  private lampFlares: THREE.Sprite[] = [];
+  private windowMaterials: THREE.MeshStandardMaterial[] = [];
   private roadMaterials: THREE.MeshStandardMaterial[] = [];
   private rainPoints: THREE.LineSegments;
+  private dustMotes: THREE.Points;
   private smokePool: SmokeParticle[] = [];
 
   private playerRig!: PlayerRig;
-  private playerX = 0;
-  private playerY = 0;
-  private playerZ = 34;
+  private playerX = -24;
+  private playerY = 0.14;
+  private playerZ = 121.8;
   private playerVelY = 0;
-  private playerHeading = 0;
+  private playerHeading = -Math.PI * 0.48;
   private health = 100;
   private stamina = 100;
   private cash = 2500;
@@ -135,6 +201,16 @@ export class CityEngine {
   private activeVehicle: DrivableVehicle | null = null;
   private traffic: TrafficActor[] = [];
   private npcs: NpcActor[] = [];
+  private seatedNpcs: PlayerRig[] = [];
+  private femaleNpcs: Array<{ profile: FemaleNpcProfile; rig: PlayerRig; x: number; z: number; baseHeading: number; walkOffset: number }> = [];
+  private policeOfficers: Array<{ rig: PlayerRig; x: number; z: number; baseX: number; baseZ: number; phase: number; isFemale: boolean }> = [];
+  private danceTiles: THREE.MeshBasicMaterial[] = [];
+  private activeSocialNpcId: string | null = null;
+  private jailState: JailState | null = null;
+  private lastCrime = 'Reckless Driving';
+  private policeStatus: string | null = null;
+  private speedWarnCooldown = 0;
+  private npcEventTimer = 24;
   private collectibleMeshes = new Map<string, THREE.Mesh>();
   private collectedIds = new Set<string>();
 
@@ -153,14 +229,49 @@ export class CityEngine {
   private stormFlash = 0;
   private stormTimer = 6.5;
 
-  // Camera
-  private camYaw = 0;
-  private camPitch = 0.28;
+  // V2 Police Pursuit, Doors, Skid Pool, Showroom & Instanced Trees
+  private policeUnits: PoliceUnit[] = [];
+  private wantedLevel = 0;
+  private evadeTimer = 0;
+  private bustTimer = 0;
+  private busted = false;
+  private doorAnimTimer = 0;
+  private doorAnimVehicle: DrivableVehicle | null = null;
+  private entryClipTimer = 0;
+  private entryClipKind: 'enter' | 'exit' = 'enter';
+  private skidPool: THREE.Mesh[] = [];
+  private skidIdx = 0;
+  private showroomSpinner: THREE.Group | null = null;
+  private treeCoords: Array<{ x: number; z: number; color: string; s: number }> = [];
+  private oceanMesh: THREE.Mesh | null = null;
+  private headlightsOverride: boolean | null = null;
+  private contextLost = false;
+  private useComposerFallback = false;
+
+  // V4 Flyable Helicopter on Beachfront Helipad!
+  private flyHeli!: ChopperRig;
+  private heliX = 36;
+  private heliY = 1.5;
+  private heliZ = 166;
+  private heliHeading = Math.PI;
+  private heliSpeed = 0;
+  private heliVertSpeed = 0;
+  private heliRpm = 0;
+  private inHeli = false;
+
+  // Smooth 360° GTA-style Camera State
+  private camYaw = -Math.PI * 0.56;
+  private camPitch = 0.08;
+  private targetCamYaw = -Math.PI * 0.56;
+  private targetCamPitch = 0.08;
   private camDistOffset = 0;
+  private targetCamDistOffset = 0;
+  private camHoldTimer = 0; // keeps camera where player aimed after dragging!
   private camModeIdx = 0;
   private isDraggingCam = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private camLookPos = new THREE.Vector3(-24, 1.8, 121.2);
 
   // Mode & Settings
   private mode: GameMode = 'menu';
@@ -171,7 +282,7 @@ export class CityEngine {
     quality: 'high',
     showTouchControls: false,
     autoDayNight: true,
-    timeOfDay: 14.5,
+    timeOfDay: 17.65,
     weather: 'sunny',
   };
   private toast: LiveHudSnapshot['toast'] = null;
@@ -202,12 +313,12 @@ export class CityEngine {
     this.cb = cb;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#7cc4ff');
-    this.scene.fog = new THREE.Fog('#9cd3ff', 95, 290);
+    this.scene.background = new THREE.Color('#f7a259');
+    this.scene.fog = new THREE.Fog('#e69d67', 85, 320);
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(62, w / h, 0.25, 520);
+    this.camera = new THREE.PerspectiveCamera(58, w / h, 0.25, 620);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setSize(w, h);
@@ -215,27 +326,109 @@ export class CityEngine {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.06;
     container.innerHTML = '';
     container.appendChild(this.renderer.domElement);
 
-    // Lighting
-    this.ambientLight = new THREE.AmbientLight('#dbeafe', 0.65);
+    // Post-processing cinematic Bloom + Tone Mapping (half-res bloom keeps high FPS!)
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(256, Math.floor(w / 2)), Math.max(256, Math.floor(h / 2))),
+      0.22,
+      0.48,
+      0.9
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+
+    // WebGL context-loss recovery (prevents permanent black screen!)
+    this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+    });
+    this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+      this.contextLost = false;
+      this.lastEnvBucket = -1;
+      this.updateAtmosphere();
+    });
+
+    // PMREM generator for realistic sunset/sky reflections on car paint, glass & wet asphalt!
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.pmremGenerator.compileEquirectangularShader();
+
+    // Realistic GLSL Sky Dome, Animated Ocean Shader, Swaying Palms & Coastal Chopper
+    this.skySystem = createSkyDome();
+    this.scene.add(this.skySystem.mesh);
+
+    this.oceanSystem = createOceanWater();
+    this.scene.add(this.oceanSystem.mesh);
+    this.oceanMesh = this.oceanSystem.mesh;
+
+    this.palmManager = createPalmManager();
+    this.scene.add(this.palmManager.group);
+
+    this.wildlife = createWildlifeSystem();
+    this.scene.add(this.wildlife.group);
+
+    this.chopper = createCoastalChopper('#1e293b', '#f97316');
+    this.scene.add(this.chopper.group);
+
+    // V4 Flyable Civilian Helicopter parked on Sunset Beach Helipad!
+    this.flyHeli = createCoastalChopper('#0284c7', '#fef08a');
+    this.flyHeli.group.position.set(this.heliX, this.heliY, this.heliZ);
+    this.flyHeli.group.rotation.y = this.heliHeading;
+    this.scene.add(this.flyHeli.group);
+
+    const helipad = new THREE.Mesh(
+      new THREE.CylinderGeometry(7.2, 7.6, 0.32, 32),
+      new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.78 })
+    );
+    helipad.position.set(36, 0.14, 166);
+    helipad.receiveShadow = true;
+    const hRing = new THREE.Mesh(
+      new THREE.RingGeometry(5.6, 6.2, 32),
+      new THREE.MeshBasicMaterial({ color: '#facc15', side: THREE.DoubleSide })
+    );
+    hRing.rotation.x = -Math.PI / 2;
+    hRing.position.set(36, 0.32, 166);
+    this.scene.add(helipad, hRing);
+
+    // Warm Golden-Hour Lighting
+    this.ambientLight = new THREE.AmbientLight('#ffdcb8', 0.42);
     this.scene.add(this.ambientLight);
-    this.hemiLight = new THREE.HemisphereLight('#87cefa', '#4b5563', 0.65);
+    this.hemiLight = new THREE.HemisphereLight('#78a8d8', '#7d5738', 0.72);
     this.scene.add(this.hemiLight);
-    this.sunLight = new THREE.DirectionalLight('#fff7dc', 1.75);
-    this.sunLight.position.set(80, 120, 60);
+    this.sunLight = new THREE.DirectionalLight('#ffd199', 2.25);
+    this.sunLight.position.set(120, 38, 95);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.04;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 360;
-    this.sunLight.shadow.camera.left = -120;
-    this.sunLight.shadow.camera.right = 120;
-    this.sunLight.shadow.camera.top = 120;
-    this.sunLight.shadow.camera.bottom = -120;
+    this.sunLight.shadow.camera.far = 400;
+    this.sunLight.shadow.camera.left = -130;
+    this.sunLight.shadow.camera.right = 130;
+    this.sunLight.shadow.camera.top = 130;
+    this.sunLight.shadow.camera.bottom = -130;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+
+    // Warm floating coastal sunset dust motes / sunlit air particles
+    const dustCount = 240;
+    const dustPos = new Float32Array(dustCount * 3);
+    for (let i = 0; i < dustCount; i++) {
+      dustPos[i * 3] = (Math.random() - 0.5) * 160;
+      dustPos[i * 3 + 1] = 0.8 + Math.random() * 14;
+      dustPos[i * 3 + 2] = 60 + Math.random() * 120;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    this.dustMotes = new THREE.Points(
+      dustGeo,
+      new THREE.PointsMaterial({ color: '#fde68a', size: 0.24, transparent: true, opacity: 0.42, depthWrite: false })
+    );
+    this.scene.add(this.dustMotes);
 
     // Mission beacon pillar
     this.beaconGroup = new THREE.Group();
@@ -304,13 +497,32 @@ export class CityEngine {
       this.smokePool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, active: false });
     }
 
+    // Tire skid mark pool (reusable flat asphalt quads laid down when drifting!)
+    const skidGeo = new THREE.PlaneGeometry(0.42, 1.5);
+    const skidMat = new THREE.MeshBasicMaterial({ color: '#0b0e14', transparent: true, opacity: 0.45, depthWrite: false });
+    for (let i = 0; i < 36; i++) {
+      const sm = new THREE.Mesh(skidGeo, skidMat);
+      sm.rotation.x = -Math.PI / 2;
+      sm.visible = false;
+      this.scene.add(sm);
+      this.skidPool.push(sm);
+    }
+
     // Build entire living open-world city
     this.buildCityWorld();
+    this.flushInstancedTrees();
     this.buildCollectibles();
     this.spawnParkedVehicles();
     this.spawnTraffic();
+    this.spawnPolicePatrols();
     this.spawnNpcs();
+    this.buildCoastalProps();
+    this.buildBeachClubAndPoliceStation();
+    this.spawnFemaleNpcs();
+    this.spawnPoliceOfficers();
     this.setCharacter('alex_street');
+    this.updateAtmosphere();
+    this.dispatchWorldEvent('WORLD_START');
 
     this.bindEvents();
     this.ro = new ResizeObserver(() => this.onResize());
@@ -349,6 +561,7 @@ export class CityEngine {
       this.keys.clear();
       cityAudio.updateEngine(false, 0);
       cityAudio.setRain(false);
+      cityAudio.setSiren(false);
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock();
       }
@@ -367,6 +580,8 @@ export class CityEngine {
     this.renderer.setPixelRatio(dpr);
     this.renderer.shadowMap.enabled = next.quality !== 'low';
     this.sunLight.castShadow = next.quality !== 'low';
+    this.bloomPass.enabled = next.quality !== 'low';
+    this.bloomPass.strength = next.quality === 'high' ? 0.26 : 0.16;
     this.updateAtmosphere();
   }
 
@@ -379,13 +594,16 @@ export class CityEngine {
     this.scene.add(this.playerRig.root);
   }
 
-  public spawnVehicleNearPlayer(vehicleId: string) {
+  public spawnVehicleNearPlayer(vehicleId: string, custom?: VehicleCustomOptions) {
     const spec = getVehicleById(vehicleId);
-    const rig = buildVehicleModel(spec, false);
-    const sx = this.playerX + Math.sin(this.playerHeading) * 4.5 + 3.5;
-    const sz = this.playerZ + Math.cos(this.playerHeading) * 4.5;
+    const rig = buildVehicleModel(spec, false, custom);
+    // Snap garage deliveries cleanly onto the nearest road lane so cars never spawn on sidewalk curbs!
+    const nearestRoadZ = ROAD_COORDS.reduce((a, b) => (Math.abs(b - this.playerZ) < Math.abs(a - this.playerZ) ? b : a));
+    const sx = this.playerX + Math.sin(this.playerHeading) * 2.5;
+    const sz = Math.abs(this.playerZ - nearestRoadZ) < 16 ? nearestRoadZ - 3.6 : this.playerZ + 4.5;
+    const spawnHeading = Math.abs(this.playerZ - nearestRoadZ) < 16 ? -Math.PI / 2 : this.playerHeading;
     rig.group.position.set(sx, 0, sz);
-    rig.group.rotation.y = this.playerHeading;
+    rig.group.rotation.y = spawnHeading;
     this.scene.add(rig.group);
     const v: DrivableVehicle = {
       id: `spawn_${Date.now()}`,
@@ -393,7 +611,7 @@ export class CityEngine {
       rig,
       x: sx,
       z: sz,
-      heading: this.playerHeading,
+      heading: spawnHeading,
       speed: 0,
       steerAngle: 0,
       health: 100,
@@ -449,11 +667,86 @@ export class CityEngine {
   }
 
   public toggleEnterExit() {
+    if (this.inHeli) {
+      this.exitHeli();
+      return;
+    }
     if (this.activeVehicle) {
       this.exitVehicle();
+      return;
+    }
+    if (Math.hypot(this.playerX - this.heliX, this.playerZ - this.heliZ) < 9 && this.heliY < 4) {
+      this.enterHeli();
+      return;
+    }
+    const nearestCar = this.findNearestVehicle(5.6);
+    if (nearestCar) {
+      this.enterVehicle(nearestCar);
+      return;
+    }
+    const nearestNpc = this.findNearestFemaleNpc(4.8);
+    if (nearestNpc) {
+      this.activeSocialNpcId = nearestNpc.id;
+      this.cb.onOpenSocial(nearestNpc);
+    }
+  }
+
+  private enterHeli() {
+    this.inHeli = true;
+    this.playerRig.root.visible = false;
+    this.camYaw = this.heliHeading;
+    cityAudio.playDoor();
+    this.showToast('Helicopter: Space Ascend • Ctrl Descend • WASD Fly • E Exit', '#38bdf8');
+    this.emitHud();
+  }
+
+  private exitHeli() {
+    this.inHeli = false;
+    this.heliSpeed = 0;
+    this.heliVertSpeed = 0;
+    this.playerX = this.heliX + 3.4;
+    this.playerZ = this.heliZ;
+    this.playerY = Math.max(0.14, this.heliY - 1.3);
+    this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+    this.playerRig.root.visible = true;
+    cityAudio.updateEngine(false, 0);
+    cityAudio.playDoor();
+    this.emitHud();
+  }
+
+  private updateHeliControl(dt: number) {
+    const pitchIn = (this.keys.has('w') || this.keys.has('arrowup') ? 1 : 0) - (this.keys.has('s') || this.keys.has('arrowdown') ? 1 : 0);
+    const yawIn = (this.keys.has('a') || this.keys.has('arrowleft') ? 1 : 0) - (this.keys.has('d') || this.keys.has('arrowright') ? 1 : 0);
+    const up = this.keys.has(' ') ? 1 : 0;
+    const down = this.keys.has('control') ? 1 : 0;
+
+    this.heliRpm = Math.min(1, this.heliRpm + dt * 1.4);
+    this.flyHeli.mainRotor.rotation.y += dt * (8 + 26 * this.heliRpm);
+    this.flyHeli.tailRotor.rotation.x += dt * (10 + 30 * this.heliRpm);
+
+    this.heliVertSpeed += ((up - down) * 14 - this.heliVertSpeed) * Math.min(1, dt * 4);
+    this.heliY = Math.max(1.5, Math.min(110, this.heliY + this.heliVertSpeed * dt));
+
+    if (this.heliY > 2.2) {
+      this.heliSpeed += (pitchIn * 36 - this.heliSpeed) * Math.min(1, dt * 2.6);
+      this.heliHeading += yawIn * 1.55 * dt;
     } else {
-      const nearest = this.findNearestVehicle(5.6);
-      if (nearest) this.enterVehicle(nearest);
+      this.heliSpeed *= Math.max(0, 1 - dt * 4);
+    }
+
+    this.heliX -= Math.sin(this.heliHeading) * this.heliSpeed * dt;
+    this.heliZ -= Math.cos(this.heliHeading) * this.heliSpeed * dt;
+    this.heliX = Math.max(-240, Math.min(240, this.heliX));
+    this.heliZ = Math.max(-220, Math.min(250, this.heliZ));
+
+    this.flyHeli.group.position.set(this.heliX, this.heliY, this.heliZ);
+    this.flyHeli.group.rotation.set(pitchIn * -0.14, this.heliHeading, yawIn * 0.16);
+    this.playerX = this.heliX;
+    this.playerZ = this.heliZ;
+    this.playerY = this.heliY;
+    cityAudio.updateEngine(true, 0.35 + (this.heliY / 110) * 0.4 + Math.abs(this.heliSpeed) / 60, true);
+    if (!this.isDraggingCam && this.camHoldTimer <= 0 && CAMERA_MODES[this.camModeIdx] !== 'Orbit') {
+      this.targetCamYaw = lerpAngle(this.targetCamYaw, this.heliHeading, dt * 3.5);
     }
   }
 
@@ -461,15 +754,75 @@ export class CityEngine {
     this.virtualInput = { ...this.virtualInput, ...input };
   }
 
-  public respawnPlayer() {
+  public teleportTo(x: number, z: number, heading = 0, label?: string) {
+    if (this.inHeli) this.exitHeli();
     if (this.activeVehicle) this.exitVehicle();
-    this.playerX = 0;
-    this.playerZ = 34;
-    this.playerY = 0;
+    this.playerX = x;
+    this.playerZ = z;
+    this.playerY = 0.14;
+    this.playerHeading = heading;
+    this.camYaw = heading;
+    this.targetCamYaw = heading;
+    this.camPitch = 0.1;
+    this.targetCamPitch = 0.1;
+    this.playerRig.root.position.set(x, 0.14, z);
+    this.playerRig.root.rotation.y = heading;
+    if (label) this.showToast(label, '#48D8FF');
+    this.emitHud();
+  }
+
+  public setSocialActive(npcId: string | null) {
+    this.activeSocialNpcId = npcId;
+  }
+
+  public releaseFromJail(payBail = false) {
+    if (payBail && this.jailState && this.jailState.remainingSec > 0) {
+      this.cash = Math.max(0, this.cash - 150);
+      this.cb.onCashGain(-150);
+      this.showToast('Bail paid ($150) — Released!', '#38bdf8');
+    } else {
+      this.showToast('Sentence complete — Released from Metro PD!', '#22c55e');
+    }
+    this.jailState = null;
+    this.busted = false;
+    this.wantedLevel = 0;
+    this.evadeTimer = 0;
+    this.bustTimer = 0;
+    this.policeStatus = null;
+    // Release cleanly outside Metro Police Station!
+    if (this.activeVehicle) this.exitVehicle();
+    if (this.inHeli) this.exitHeli();
+    this.playerX = -88;
+    this.playerZ = -68;
+    this.playerY = 0.14;
+    this.playerHeading = Math.PI;
+    this.camYaw = Math.PI;
+    this.targetCamYaw = Math.PI;
+    cityAudio.setSiren(false);
+    this.emitHud();
+  }
+
+  public respawnPlayer() {
+    if (this.inHeli) this.exitHeli();
+    if (this.activeVehicle) this.exitVehicle();
+    this.playerX = -24;
+    this.playerZ = 121.2;
+    this.playerY = 0.14;
+    this.playerHeading = -Math.PI * 0.48;
+    this.camYaw = -Math.PI * 0.56;
+    this.targetCamYaw = -Math.PI * 0.56;
+    this.camPitch = 0.08;
+    this.targetCamPitch = 0.08;
+    this.camHoldTimer = 0;
     this.health = 100;
     this.stamina = 100;
+    this.wantedLevel = 0;
+    this.evadeTimer = 0;
+    this.bustTimer = 0;
+    this.busted = false;
+    cityAudio.setSiren(false);
     this.cb.onHealthChange(100);
-    this.showToast('Respawned at Central Park', '#22c55e');
+    this.showToast('Respawned on Sunset Boulevard', '#22c55e');
   }
 
   public setCash(cash: number) {
@@ -505,13 +858,27 @@ export class CityEngine {
     ground.receiveShadow = true;
     this.scene.add(ground);
 
-    // Road grid
-    const roadTexV = createRoadTexture(false);
-    const roadTexH = createRoadTexture(true);
+    // Road grid with realistic weathered grey-charcoal PBR asphalt, bump cracks & wet puddle sheen!
+    const roadSetV = createRoadTextureSet(false);
+    const roadSetH = createRoadTextureSet(true);
     const crossTex = createCrosswalkTex();
-    const roadMatV = new THREE.MeshStandardMaterial({ map: roadTexV, roughness: 0.78, metalness: 0.08 });
-    const roadMatH = new THREE.MeshStandardMaterial({ map: roadTexH, roughness: 0.78, metalness: 0.08 });
-    const crossMat = new THREE.MeshStandardMaterial({ map: crossTex, roughness: 0.78, metalness: 0.08 });
+    const roadMatV = new THREE.MeshStandardMaterial({
+      map: roadSetV.map,
+      bumpMap: roadSetV.bumpMap,
+      bumpScale: 0.06,
+      roughnessMap: roadSetV.roughnessMap,
+      roughness: 0.72,
+      metalness: 0.04,
+    });
+    const roadMatH = new THREE.MeshStandardMaterial({
+      map: roadSetH.map,
+      bumpMap: roadSetH.bumpMap,
+      bumpScale: 0.06,
+      roughnessMap: roadSetH.roughnessMap,
+      roughness: 0.72,
+      metalness: 0.04,
+    });
+    const crossMat = new THREE.MeshStandardMaterial({ map: crossTex, roughness: 0.68, metalness: 0.05 });
     this.roadMaterials.push(roadMatV, roadMatH, crossMat);
 
     // Vertical & Horizontal road segments
@@ -549,17 +916,31 @@ export class CityEngine {
     });
 
     // City blocks between roads (-88, 0, 88)
-    const sidewalkTex = createSidewalkTex();
+    const sidewalkSet = createSidewalkTextureSet();
     const grassTex = createGrassTex();
-    const bColors = ['#475569', '#64748b', '#78716c', '#334155', '#52525b', '#4f46e5', '#0f766e'];
+    const modernColors = ['#3d4a5a', '#4f5d6b', '#5d534b', '#364152', '#4c5460', '#3a4a5e'];
+    const decoPalettes = [
+      { base: '#f7d1b0', trim: '#14b8a6' },
+      { base: '#fde4c7', trim: '#f43f5e' },
+      { base: '#c7efe5', trim: '#fb923c' },
+      { base: '#f9c6c9', trim: '#0ea5e9' },
+      { base: '#fef3c7', trim: '#2dd4bf' },
+    ];
     const blockCenters = [-88, 0, 88];
-    const swMat = new THREE.MeshStandardMaterial({ map: sidewalkTex, roughness: 0.85 });
+    const swMat = new THREE.MeshStandardMaterial({
+      map: sidewalkSet.map,
+      bumpMap: sidewalkSet.bumpMap,
+      bumpScale: 0.06,
+      roughnessMap: sidewalkSet.roughnessMap,
+      roughness: 0.88,
+      metalness: 0.08,
+    });
 
     blockCenters.forEach((bx) => {
       blockCenters.forEach((bz) => {
-        // Sidewalk slab
-        const sw = new THREE.Mesh(new THREE.BoxGeometry(72, 0.22, 72), swMat);
-        sw.position.set(bx, 0.06, bz);
+        // Sidewalk slab with crisp limestone curb feel
+        const sw = new THREE.Mesh(new THREE.BoxGeometry(72, 0.28, 72), swMat);
+        sw.position.set(bx, 0.04, bz);
         sw.receiveShadow = true;
         this.scene.add(sw);
 
@@ -569,8 +950,12 @@ export class CityEngine {
           this.buildAutoGarage(bx, bz);
         } else if (bx === 88 && bz === 0) {
           this.buildPetrolStation(bx, bz);
+        } else if (bx === -88 && bz === 88) {
+          this.buildShowroom(bx, bz);
         } else {
-          // 4 detailed buildings per block (skyscrapers / apartments / offices / shops)
+          // 4 architecturally rich buildings per block (Art Deco pastel hotels on south coast, glass skyscrapers downtown!)
+          const isCoastalStrip = bz === 88;
+          const isDowntown = bz === -88 || bx === 88;
           [
             [-17, -17],
             [17, -17],
@@ -579,15 +964,21 @@ export class CityEngine {
           ].forEach(([ox, oz], idx) => {
             const bw = 22 + (idx % 2) * 3;
             const bd = 22 + ((idx + 1) % 2) * 3;
-            const isDowntown = bz === -88 || bx === 88;
-            const bh = isDowntown ? 26 + Math.random() * 44 : 11 + Math.random() * 18;
-            const kind = isDowntown ? 'glass' : idx % 2 === 0 ? 'apt' : 'office';
-            const col = bColors[(Math.abs(bx + bz) + idx * 3) % bColors.length];
-            const fTex = createBuildingFacadeTex(col, kind, false);
-            const bMesh = new THREE.Mesh(
-              new THREE.BoxGeometry(bw, bh, bd),
-              new THREE.MeshStandardMaterial({ map: fTex, roughness: kind === 'glass' ? 0.28 : 0.65, metalness: kind === 'glass' ? 0.35 : 0.05 })
-            );
+            const bh = isDowntown ? 28 + Math.random() * 46 : isCoastalStrip ? 14 + Math.random() * 14 : 14 + Math.random() * 20;
+            const kind = isCoastalStrip ? 'artdeco' : isDowntown ? 'glass' : idx % 2 === 0 ? 'apt' : 'office';
+            const pal = decoPalettes[(Math.abs(bx + bz) + idx * 3) % decoPalettes.length];
+            const col = isCoastalStrip ? pal.base : modernColors[(Math.abs(bx + bz) + idx * 3) % modernColors.length];
+            const facade = createBuildingFacadeTex(col, kind, false, pal.trim);
+            const bMat = new THREE.MeshStandardMaterial({
+              map: facade.map,
+              emissiveMap: facade.emissiveMap,
+              emissive: new THREE.Color('#ffcf87'),
+              emissiveIntensity: 0.45,
+              roughness: kind === 'glass' ? 0.16 : 0.62,
+              metalness: kind === 'glass' ? 0.62 : 0.08,
+            });
+            this.windowMaterials.push(bMat);
+            const bMesh = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), bMat);
             const wx = bx + ox;
             const wz = bz + oz;
             bMesh.position.set(wx, bh / 2 + 0.16, wz);
@@ -596,25 +987,66 @@ export class CityEngine {
             this.scene.add(bMesh);
             this.colliders.push({ minX: wx - bw / 2, maxX: wx + bw / 2, minZ: wz - bd / 2, maxZ: wz + bd / 2 });
 
-            // Roof trim cap
+            // Roof parapet & AC unit / penthouse detail
             const cap = new THREE.Mesh(
-              new THREE.BoxGeometry(bw + 0.8, 0.7, bd + 0.8),
-              new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 })
+              new THREE.BoxGeometry(bw + 0.9, 0.85, bd + 0.9),
+              new THREE.MeshStandardMaterial({ color: isCoastalStrip ? pal.trim : '#1e293b', roughness: 0.5 })
             );
-            cap.position.set(wx, bh + 0.5, wz);
+            cap.position.set(wx, bh + 0.55, wz);
             this.scene.add(cap);
+
+            const ac = new THREE.Mesh(
+              new THREE.BoxGeometry(bw * 0.34, 2.2, bd * 0.34),
+              new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.72 })
+            );
+            ac.position.set(wx + (idx % 2 === 0 ? -3 : 3), bh + 1.9, wz);
+            this.scene.add(ac);
+
+            // Coastal storefront awnings raised clear of third-person camera + glowing marquee signs!
+            if (isCoastalStrip && oz > 0) {
+              const awning = new THREE.Mesh(
+                new THREE.BoxGeometry(bw * 0.84, 0.24, 2.2),
+                new THREE.MeshStandardMaterial({ color: pal.trim, roughness: 0.45 })
+              );
+              awning.position.set(wx, 5.1, wz + bd / 2 + 1.0);
+              awning.castShadow = true;
+              this.scene.add(awning);
+
+              // Glowing Art Deco rooftop hotel marquee sign
+              const signTitles = ['OCEAN VIEW', 'PALM HOTEL', 'SUNSET CLUB', 'MIAMI CAFE'];
+              const marquee = new THREE.Mesh(
+                new THREE.BoxGeometry(11.5, 2.2, 0.45),
+                new THREE.MeshBasicMaterial({ map: createSignTex(signTitles[idx % signTitles.length], '#0f172a', pal.trim, true) })
+              );
+              marquee.position.set(wx, bh + 2.3, wz + bd / 2 - 0.5);
+              this.scene.add(marquee);
+            }
           });
 
-          // Corner decorative trees
+          // Corner swaying tropical palms along coastal strip, shade trees elsewhere
           [
             [-31, -31],
             [31, -31],
             [-31, 31],
             [31, 31],
-          ].forEach(([tx, tz]) => this.addTree(bx + tx, bz + tz));
+          ].forEach(([tx, tz]) => {
+            if (bz === 88 || bx === 0) {
+              this.palmManager.addPalm(bx + tx, bz + tz, 9.5 + Math.random() * 3.5);
+            } else {
+              this.addTree(bx + tx, bz + tz);
+            }
+          });
         }
       });
     });
+
+    // Iconic palm tree avenue lining BOTH sides of Sunset Boulevard (clear of spawn camera framing!)
+    for (let px = -140; px <= 140; px += 22) {
+      if (ROAD_COORDS.some((rc) => Math.abs(px - rc) < 12)) continue;
+      if (px < -16 && px > -42) continue; // keep opening camera unobstructed!
+      this.palmManager.addPalm(px, 122.4, 10.5 + (Math.abs(px) % 3) * 1.4, -Math.PI / 2 + (Math.random() - 0.5) * 0.5, 1.4);
+      this.palmManager.addPalm(px + 6, 143.5, 11.2 + (Math.abs(px + 5) % 4) * 1.3, Math.PI / 2 + (Math.random() - 0.5) * 0.5, 1.6);
+    }
 
     // Highway Overpass Bridge framing northern ring (z = -132)
     this.buildOverpassBridge(0, -132);
@@ -639,26 +1071,41 @@ export class CityEngine {
       }
     }
 
-    // Sunset Beach & Sparkling Ocean at South Edge (z > 144)
+    // Sunset Beach with textured sand, wooden boardwalk, umbrellas & swaying coastal palms!
+    const sandTex = createSandTex();
     const sand = new THREE.Mesh(
-      new THREE.PlaneGeometry(CITY_SIZE + 80, 62),
-      new THREE.MeshStandardMaterial({ color: '#e9cfa0', roughness: 0.92 })
+      new THREE.PlaneGeometry(CITY_SIZE + 260, 68),
+      new THREE.MeshStandardMaterial({ map: sandTex, roughness: 0.94 })
     );
     sand.rotation.x = -Math.PI / 2;
     sand.position.set(0, 0.02, 175);
     sand.receiveShadow = true;
     this.scene.add(sand);
 
-    const ocean = new THREE.Mesh(
-      new THREE.PlaneGeometry(CITY_SIZE + 260, 180),
-      new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.16, metalness: 0.45 })
+    // Beach wooden boardwalk & colorful umbrellas
+    const deck = new THREE.Mesh(
+      new THREE.BoxGeometry(140, 0.35, 10),
+      new THREE.MeshStandardMaterial({ color: '#9c6644', roughness: 0.82 })
     );
-    ocean.rotation.x = -Math.PI / 2;
-    ocean.position.set(0, -0.25, 294);
-    this.scene.add(ocean);
+    deck.position.set(0, 0.18, 152);
+    deck.receiveShadow = true;
+    this.scene.add(deck);
+    [-48, -24, 0, 24, 48].forEach((ux, i) => {
+      const cols = ['#ef4444', '#14b8a6', '#facc15', '#ec4899', '#38bdf8'];
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 3.2, 6), new THREE.MeshStandardMaterial({ color: '#f8fafc' }));
+      pole.position.set(ux, 1.6, 172);
+      const canopy = new THREE.Mesh(new THREE.ConeGeometry(2.6, 0.85, 8), new THREE.MeshStandardMaterial({ color: cols[i % cols.length] }));
+      canopy.position.set(ux, 3.25, 172);
+      canopy.castShadow = true;
+      this.scene.add(pole, canopy);
+    });
 
-    for (let px = -140; px <= 140; px += 28) {
-      this.addTree(px, 162, '#16a34a');
+    // New V2 Districts: Countryside Meadows (West) & Industrial Dockyard (East)
+    this.buildCountryside();
+    this.buildIndustrialDockyard();
+
+    for (let px = -168; px <= 168; px += 20) {
+      this.palmManager.addPalm(px, 162 + (Math.random() - 0.5) * 4, 10.5 + Math.random() * 4, Math.random() * Math.PI * 2, 1.9);
     }
 
     // Lush lawn under Central Park
@@ -794,35 +1241,433 @@ export class CityEngine {
     this.scene.add(roof);
   }
 
-  private addTree(x: number, z: number, color = '#2f9e44') {
-    const g = new THREE.Group();
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.44, 3.2, 8),
-      new THREE.MeshStandardMaterial({ color: '#6c4829', roughness: 0.88 })
+  private addTree(x: number, z: number, color = '#2f9e44', s = 1) {
+    this.treeCoords.push({ x, z, color, s });
+  }
+
+  private flushInstancedTrees() {
+    const count = this.treeCoords.length;
+    if (count === 0) return;
+    const trunkGeo = new THREE.CylinderGeometry(0.32, 0.44, 3.2, 8);
+    const crownGeo = new THREE.SphereGeometry(2.15, 10, 8);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: '#6c4829', roughness: 0.88 });
+    const crownMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72 });
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, count);
+    trunks.castShadow = true;
+    crowns.castShadow = true;
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    this.treeCoords.forEach((t, i) => {
+      dummy.position.set(t.x, 1.6 * t.s, t.z);
+      dummy.scale.setScalar(t.s);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(t.x, 4.2 * t.s, t.z);
+      dummy.updateMatrix();
+      crowns.setMatrixAt(i, dummy.matrix);
+      col.set(t.color);
+      crowns.setColorAt(i, col);
+    });
+    trunks.instanceMatrix.needsUpdate = true;
+    crowns.instanceMatrix.needsUpdate = true;
+    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+    this.scene.add(trunks, crowns);
+  }
+
+  private buildShowroom(bx: number, bz: number) {
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(58, 0.28, 58),
+      new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.22, metalness: 0.45 })
     );
-    trunk.position.y = 1.6;
-    trunk.castShadow = true;
-    const crown = new THREE.Mesh(
-      new THREE.SphereGeometry(2.15, 10, 8),
-      new THREE.MeshStandardMaterial({ color, roughness: 0.72 })
+    floor.position.set(bx, 0.14, bz);
+    this.scene.add(floor);
+
+    const backWall = new THREE.Mesh(
+      new THREE.BoxGeometry(44, 11, 14),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.45 })
     );
-    crown.position.y = 4.2;
-    crown.castShadow = true;
-    g.add(trunk, crown);
-    g.position.set(x, 0.12, z);
-    this.scene.add(g);
+    backWall.position.set(bx, 5.6, bz + 16);
+    this.scene.add(backWall);
+    this.colliders.push({ minX: bx - 22, maxX: bx + 22, minZ: bz + 9, maxZ: bz + 23 });
+
+    const sign = new THREE.Mesh(
+      new THREE.BoxGeometry(24, 4, 0.5),
+      new THREE.MeshBasicMaterial({ map: createSignTex('AUTO SHOWROOM', '#0284c7', '#e0f2fe') })
+    );
+    sign.position.set(bx, 11.4, bz + 8.8);
+    this.scene.add(sign);
+
+    // Spinning flagship supercar display turntable
+    const ped = new THREE.Mesh(
+      new THREE.CylinderGeometry(5.5, 6.2, 0.45, 28),
+      new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.25, roughness: 0.2 })
+    );
+    ped.position.set(bx, 0.35, bz - 6);
+    this.scene.add(ped);
+
+    const heroCar = buildVehicleModel(getVehicleById('solaris_x'), true).group;
+    heroCar.position.set(bx, 0.56, bz - 6);
+    this.scene.add(heroCar);
+    this.showroomSpinner = heroCar;
+  }
+
+  private buildCountryside() {
+    const meadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(110, 290),
+      new THREE.MeshStandardMaterial({ color: '#4d7c3f', roughness: 0.92 })
+    );
+    meadow.rotation.x = -Math.PI / 2;
+    meadow.position.set(-196, 0.0, 0);
+    meadow.receiveShadow = true;
+    this.scene.add(meadow);
+
+    // Rustic cottages & trees along countryside lane
+    [-85, -15, 55].forEach((cz, idx) => {
+      const cottage = new THREE.Mesh(
+        new THREE.BoxGeometry(12, 6, 10),
+        new THREE.MeshStandardMaterial({ color: idx % 2 === 0 ? '#a16207' : '#b45309', roughness: 0.85 })
+      );
+      cottage.position.set(-198, 3, cz);
+      const roof = new THREE.Mesh(
+        new THREE.ConeGeometry(9, 4.5, 4),
+        new THREE.MeshStandardMaterial({ color: '#7f1d1d', roughness: 0.78 })
+      );
+      roof.position.set(-198, 8.2, cz);
+      roof.rotation.y = Math.PI / 4;
+      this.scene.add(cottage, roof);
+      this.addTree(-178, cz - 14, '#65a30d', 1.15);
+      this.addTree(-214, cz + 12, '#3f6212', 1.3);
+    });
+  }
+
+  private buildIndustrialDockyard() {
+    const concrete = new THREE.Mesh(
+      new THREE.PlaneGeometry(110, 290),
+      new THREE.MeshStandardMaterial({ color: '#3f4552', roughness: 0.88 })
+    );
+    concrete.rotation.x = -Math.PI / 2;
+    concrete.position.set(196, 0.0, 0);
+    concrete.receiveShadow = true;
+    this.scene.add(concrete);
+
+    const colors = ['#dc2626', '#0284c7', '#f59e0b', '#16a34a'];
+    for (let i = 0; i < 6; i++) {
+      const cont = new THREE.Mesh(
+        new THREE.BoxGeometry(5.5, 4.2, 14),
+        new THREE.MeshStandardMaterial({ color: colors[i % colors.length], roughness: 0.55, metalness: 0.2 })
+      );
+      cont.position.set(184 + (i % 2) * 8, 2.1, -90 + i * 32);
+      cont.castShadow = true;
+      this.scene.add(cont);
+    }
+
+    // Tall yellow dockyard crane
+    const mast = new THREE.Mesh(
+      new THREE.BoxGeometry(2.4, 34, 2.4),
+      new THREE.MeshStandardMaterial({ color: '#facc15', metalness: 0.4, roughness: 0.4 })
+    );
+    mast.position.set(174, 17, 68);
+    const arm = new THREE.Mesh(
+      new THREE.BoxGeometry(28, 2.2, 2.2),
+      new THREE.MeshStandardMaterial({ color: '#facc15', metalness: 0.4, roughness: 0.4 })
+    );
+    arm.position.set(184, 33, 68);
+    this.scene.add(mast, arm);
+  }
+
+  private spawnPolicePatrols() {
+    const pts = [
+      { x: -44, z: -44 },
+      { x: 44, z: 44 },
+      { x: 132, z: -44 },
+    ];
+    const policeSpec = getVehicleById('interceptor_pd');
+    pts.forEach((p, idx) => {
+      const rig = buildVehicleModel(policeSpec, true);
+      rig.group.position.set(p.x, 0, p.z);
+      this.scene.add(rig.group);
+      this.policeUnits.push({
+        rig,
+        x: p.x,
+        z: p.z,
+        heading: 0,
+        speed: 14,
+        patrolTargetIdx: idx % ROAD_COORDS.length,
+        chasing: false,
+      });
+    });
   }
 
   private addStreetlight(x: number, z: number) {
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.6, roughness: 0.35 });
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 7.2, 8), poleMat);
-    pole.position.set(x, 3.6, z);
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.65, roughness: 0.32 });
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.18, 7.6, 10), poleMat);
+    pole.position.set(x, 3.8, z);
+    pole.castShadow = true;
     this.scene.add(pole);
-    const bulbMat = new THREE.MeshBasicMaterial({ color: '#fef9c3' });
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.38, 10, 8), bulbMat);
-    bulb.position.set(x, 7.3, z);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.1, 0.14), poleMat);
+    arm.position.set(x - 0.5, 7.5, z);
+    this.scene.add(arm);
+    const bulbMat = new THREE.MeshBasicMaterial({ color: '#fef08a' });
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 8), bulbMat);
+    bulb.position.set(x - 1.05, 7.36, z);
     this.scene.add(bulb);
     this.lampBulbs.push(bulbMat);
+
+    // Soft additive warm streetlamp flare halo (blooms cinematically at sunset/night!)
+    const flare = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: createGlowSpriteTex('#fffbeb', '#f59e0b'),
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    flare.position.set(x - 1.05, 7.36, z);
+    flare.scale.set(4.5, 4.5, 1);
+    this.scene.add(flare);
+    this.lampFlares.push(flare);
+  }
+
+  /** Populates Sunset Boulevard with benches, seated NPCs, potted tropical plants, hydrants & bus stops */
+  private buildCoastalProps() {
+    const woodMat = new THREE.MeshStandardMaterial({ color: '#784421', roughness: 0.82 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: '#18181b', metalness: 0.75, roughness: 0.32 });
+    const potMat = new THREE.MeshStandardMaterial({ color: '#8b4513', roughness: 0.8 });
+    const bushMat = new THREE.MeshStandardMaterial({ color: '#2b7a38', roughness: 0.72 });
+    const hydrantMat = new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.36, metalness: 0.3 });
+
+    // Boulevard benches + seated relaxed NPCs!
+    const benchXs = [-32, -8, 18, 66, -68];
+    const seatShirts = ['#0284c7', '#e11d48', '#f59e0b', '#10b981', '#8b5cf6'];
+    benchXs.forEach((bx, i) => {
+      const bench = new THREE.Group();
+      bench.position.set(bx, 0.18, 120.2);
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.1, 0.65), woodMat);
+      seat.position.y = 0.48;
+      seat.castShadow = true;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.56, 0.1), woodMat);
+      back.position.set(0, 0.86, -0.28);
+      back.rotation.x = -0.18;
+      [-0.88, 0.88].forEach((lx) => {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.48, 0.58), ironMat);
+        leg.position.set(lx, 0.24, 0);
+        bench.add(leg);
+      });
+      bench.add(seat, back);
+      this.scene.add(bench);
+
+      // Seated NPC enjoying the sunset boulevard!
+      if (i % 2 === 0) {
+        const sitter = buildCharacterModel({
+          id: `sitter_${i}`,
+          name: 'Local',
+          role: 'NPC',
+          skinColor: i === 0 ? '#d9a07b' : '#f1c29b',
+          hairColor: '#1f1713',
+          shirtColor: seatShirts[i % seatShirts.length],
+          pantsColor: '#1e293b',
+          shoeColor: '#e2e8f0',
+        }, true);
+        sitter.root.position.set(bx - 0.35, 0.22, 120.42);
+        sitter.root.rotation.y = Math.PI;
+        sitter.update(0.016, i * 1.2, 'sit');
+        this.scene.add(sitter.root);
+        this.seatedNpcs.push(sitter);
+      }
+    });
+
+    // Beach resort cabanas with white curtains & sun loungers!
+    const cabanaWood = new THREE.MeshStandardMaterial({ color: '#7c4d2b', roughness: 0.8 });
+    const whiteCloth = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.72, side: THREE.DoubleSide });
+    [-64, -40, -16, 8].forEach((cx) => {
+      const cab = new THREE.Group();
+      cab.position.set(cx, 0.05, 178);
+      [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]].forEach(([px, pz]) => {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.8, 0.14), cabanaWood);
+        post.position.set(px, 1.4, pz);
+        cab.add(post);
+      });
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.16, 3.6), whiteCloth);
+      roof.position.y = 2.82;
+      const bed = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.42, 2.2), whiteCloth);
+      bed.position.y = 0.24;
+      cab.add(roof, bed);
+      this.scene.add(cab);
+    });
+
+    // Potted layered tropical fern planters & yellow fire hydrants along the curb
+    for (let x = -72; x <= 72; x += 24) {
+      if (ROAD_COORDS.some((rc) => Math.abs(x - rc) < 12)) continue;
+      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.42, 0.72, 10), potMat);
+      pot.position.set(x + 4, 0.5, 119.5);
+      const fernGroup = new THREE.Group();
+      fernGroup.position.set(x + 4, 0.84, 119.5);
+      for (let f = 0; f < 7; f++) {
+        const fa = (f / 7) * Math.PI * 2;
+        const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.26, 1.25, 5), bushMat);
+        leaf.position.set(Math.cos(fa) * 0.34, 0.42, Math.sin(fa) * 0.34);
+        leaf.rotation.set(Math.sin(fa) * 0.65, fa, -Math.cos(fa) * 0.65);
+        leaf.castShadow = true;
+        fernGroup.add(leaf);
+      }
+      this.scene.add(pot, fernGroup);
+
+      const hyd = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.78, 10), hydrantMat);
+      hyd.position.set(x - 6, 0.55, 123.3);
+      const hydCap = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), hydrantMat);
+      hydCap.position.set(x - 6, 0.96, 123.3);
+      this.scene.add(hyd, hydCap);
+    }
+
+    // Coastal bus stop shelter
+    const stop = new THREE.Group();
+    stop.position.set(28, 0.16, 122.0);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.18, 2.2), new THREE.MeshStandardMaterial({ color: '#0f766e', roughness: 0.4 }));
+    roof.position.y = 3.0;
+    const glassBack = new THREE.Mesh(new THREE.BoxGeometry(5.0, 2.4, 0.08), new THREE.MeshStandardMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.35, roughness: 0.1 }));
+    glassBack.position.set(0, 1.5, -0.95);
+    [-2.4, 2.4].forEach((px) => {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3.0, 8), ironMat);
+      p.position.set(px, 1.5, -0.95);
+      stop.add(p);
+    });
+    stop.add(roof, glassBack);
+    this.scene.add(stop);
+  }
+
+  /** V7 Beach Club LED dance floor & V8 Metro Police Station with holding cells */
+  private buildBeachClubAndPoliceStation() {
+    // 1. Sunset Beach Club & animated LED Dance Floor (0, 151)
+    const clubBase = new THREE.Mesh(
+      new THREE.BoxGeometry(20, 0.24, 14),
+      new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.3, metalness: 0.4 })
+    );
+    clubBase.position.set(0, 0.26, 152);
+    this.scene.add(clubBase);
+
+    const tileColors = ['#ec4899', '#38bdf8', '#a855f7', '#f59e0b', '#14b8a6'];
+    for (let ix = 0; ix < 4; ix++) {
+      for (let iz = 0; iz < 3; iz++) {
+        const mat = new THREE.MeshBasicMaterial({ color: tileColors[(ix + iz) % tileColors.length] });
+        const tile = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 3.0), mat);
+        tile.rotation.x = -Math.PI / 2;
+        tile.position.set(-4.8 + ix * 3.25, 0.39, 148.8 + iz * 3.15);
+        this.scene.add(tile);
+        this.danceTiles.push(mat);
+      }
+    }
+    const clubSign = new THREE.Mesh(
+      new THREE.BoxGeometry(12, 2.2, 0.45),
+      new THREE.MeshBasicMaterial({ map: createSignTex('BEACH CLUB', '#1e1b4b', '#f472b6', true) })
+    );
+    clubSign.position.set(0, 5.2, 145.6);
+    this.scene.add(clubSign);
+    [-8, 8].forEach((px) => {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 5.2, 8), new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.7 }));
+      pole.position.set(px, 2.6, 145.6);
+      this.scene.add(pole);
+    });
+
+    // 2. Metro Police Station with reception hall, cells & glowing signage (-88, -96)
+    const pdPad = new THREE.Mesh(
+      new THREE.BoxGeometry(46, 0.26, 36),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.75 })
+    );
+    pdPad.position.set(-88, 0.14, -96);
+    this.scene.add(pdPad);
+    const pdBldg = new THREE.Mesh(
+      new THREE.BoxGeometry(34, 11, 18),
+      new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.55 })
+    );
+    pdBldg.position.set(-88, 5.6, -101);
+    pdBldg.castShadow = true;
+    this.scene.add(pdBldg);
+    this.colliders.push({ minX: -105, maxX: -71, minZ: -110, maxZ: -92 });
+
+    const pdSign = new THREE.Mesh(
+      new THREE.BoxGeometry(20, 3.6, 0.5),
+      new THREE.MeshBasicMaterial({ map: createSignTex('METRO POLICE', '#0f172a', '#60a5fa', true) })
+    );
+    pdSign.position.set(-88, 12.2, -91.8);
+    this.scene.add(pdSign);
+    const cellBarsMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.85, roughness: 0.25 });
+    for (let i = -3; i <= 3; i++) {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 4.2, 6), cellBarsMat);
+      bar.position.set(-88 + i * 0.9, 2.2, -91.9);
+      this.scene.add(bar);
+    }
+  }
+
+  /** Spawns all 16 unique adult (21+) female NPCs with fashionable outfits & activities */
+  private spawnFemaleNpcs() {
+    FEMALE_NPCS.forEach((profile, i) => {
+      const rig = buildCharacterModel(
+        {
+          id: profile.id,
+          name: profile.name,
+          role: profile.role,
+          skinColor: profile.skinColor,
+          hairColor: profile.hairColor,
+          shirtColor: profile.topColor,
+          pantsColor: profile.bottomColor,
+          shoeColor: profile.shoeColor,
+          variant: 'female',
+          outfit: profile.outfit,
+          hairStyle: profile.hairStyle,
+        },
+        true
+      );
+      const baseHeading = profile.activity === 'dance' ? Math.PI : (i * 0.7) % (Math.PI * 2);
+      rig.root.position.set(profile.homeX, profile.activity === 'dance' ? 0.39 : 0.14, profile.homeZ);
+      rig.root.rotation.y = baseHeading;
+      this.scene.add(rig.root);
+      this.femaleNpcs.push({ profile, rig, x: profile.homeX, z: profile.homeZ, baseHeading, walkOffset: i * 0.9 });
+    });
+  }
+
+  /** Spawns 4 uniformed adult male & female police officers patrolling the city & station */
+  private spawnPoliceOfficers() {
+    const posts = [
+      { x: -82, z: -84, isFemale: false },
+      { x: -94, z: -84, isFemale: true },
+      { x: 26, z: 121.2, isFemale: true },
+      { x: -6, z: -42, isFemale: false },
+    ];
+    posts.forEach((p, idx) => {
+      const rig = buildCharacterModel(
+        {
+          id: `officer_${idx}`,
+          name: p.isFemale ? 'Officer Kapoor' : 'Officer Miller',
+          role: 'Police Officer',
+          skinColor: idx % 2 === 0 ? '#e0b090' : '#c68a63',
+          hairColor: '#171110',
+          shirtColor: '#1e3a5f',
+          pantsColor: '#0f172a',
+          shoeColor: '#09090b',
+          variant: 'police',
+          hairStyle: p.isFemale ? 'ponytail' : undefined,
+        },
+        true
+      );
+      rig.root.position.set(p.x, 0.14, p.z);
+      this.scene.add(rig.root);
+      this.policeOfficers.push({ rig, x: p.x, z: p.z, baseX: p.x, baseZ: p.z, phase: idx * 1.4, isFemale: p.isFemale });
+    });
+  }
+
+  private findNearestFemaleNpc(maxDist: number): FemaleNpcProfile | null {
+    let best: FemaleNpcProfile | null = null;
+    let bestD = maxDist;
+    for (const f of this.femaleNpcs) {
+      const d = Math.hypot(f.x - this.playerX, f.z - this.playerZ);
+      if (d < bestD) {
+        bestD = d;
+        best = f.profile;
+      }
+    }
+    return best;
   }
 
   private addTrafficLight(x: number, z: number, axis: 'x' | 'z') {
@@ -868,16 +1713,18 @@ export class CityEngine {
 
   private spawnParkedVehicles() {
     const spawns: Array<{ id: string; x: number; z: number; h: number }> = [
-      { id: 'apex_gt', x: 6, z: 38, h: Math.PI / 2 },
+      // Hero glossy crimson sports car parked right beside the player on Sunset Boulevard!
+      { id: 'apex_gt', x: -17.5, z: 126.2, h: -Math.PI / 2 },
+      { id: 'yellow_cab', x: 6, z: 126.5, h: -Math.PI / 2 },
+      { id: 'nomad_suv', x: -58, z: 126.5, h: -Math.PI / 2 },
+      { id: 'civic_s', x: 6, z: 38, h: Math.PI / 2 },
       { id: 'interceptor_pd', x: -8, z: 38, h: Math.PI / 2 },
-      { id: 'yellow_cab', x: 22, z: 38, h: Math.PI / 2 },
       { id: 'street_hawk', x: 14, z: 38, h: Math.PI / 2 },
       { id: 'ridge_mx', x: -16, z: 38, h: Math.PI / 2 },
       { id: 'zippo_ev', x: -22, z: 38, h: Math.PI / 2 },
       { id: 'aero_r1', x: -76, z: -26, h: 0 },
       { id: 'solaris_x', x: -88, z: -26, h: 0 },
       { id: 'viper_rr', x: -82, z: -26, h: 0 },
-      { id: 'nomad_suv', x: 88, z: -22, h: Math.PI },
       { id: 'dune_4x4', x: 16, z: 164, h: 0 },
       { id: 'titan_hauler', x: 44, z: 108, h: 0 },
     ];
@@ -942,26 +1789,30 @@ export class CityEngine {
   }
 
   private spawnNpcs() {
-    const outfits = ['#ef4444', '#3b82f6', '#eab308', '#a855f7', '#10b981', '#ec4899'];
-    for (let i = 0; i < 20; i++) {
-      const axis: 'x' | 'z' = i % 2 === 0 ? 'x' : 'z';
+    const outfits = ['#e11d48', '#0284c7', '#f59e0b', '#14b8a6', '#f97316', '#ec4899', '#64748b', '#10b981'];
+    const skins = ['#f1c29b', '#d9a07b', '#c68a63', '#8d5d3d'];
+    const hairs = ['#1a1412', '#3d281c', '#5c3c24', '#0f0f12'];
+    for (let i = 0; i < 32; i++) {
+      // Cluster extra lively walkers right along Sunset Boulevard (z = 132)!
+      const isBoulevard = i < 12;
+      const axis: 'x' | 'z' = isBoulevard ? 'x' : i % 2 === 0 ? 'x' : 'z';
       const dir: 1 | -1 = Math.random() > 0.5 ? 1 : -1;
-      const road = ROAD_COORDS[i % ROAD_COORDS.length];
-      const sw = road + (Math.random() > 0.5 ? 10.6 : -10.6);
-      const pos = (Math.random() - 0.5) * 260;
+      const road = isBoulevard ? 132 : ROAD_COORDS[i % ROAD_COORDS.length];
+      const sw = isBoulevard ? (i % 2 === 0 ? 121.1 : 142.8) : road + (Math.random() > 0.5 ? 10.6 : -10.6);
+      const pos = isBoulevard ? -70 + (i / 12) * 140 : (Math.random() - 0.5) * 260;
       const rig = buildCharacterModel({
         id: `npc_${i}`,
         name: 'Citizen',
         role: 'NPC',
-        skinColor: i % 3 === 0 ? '#d9a07b' : i % 3 === 1 ? '#f1c29b' : '#8d5d3d',
-        hairColor: '#1f1b18',
+        skinColor: skins[i % skins.length],
+        hairColor: hairs[i % hairs.length],
         shirtColor: outfits[i % outfits.length],
-        pantsColor: '#1e293b',
-        shoeColor: '#e2e8f0',
-      });
+        pantsColor: i % 3 === 0 ? '#1e3a5f' : i % 3 === 1 ? '#374151' : '#78716c',
+        shoeColor: i % 2 === 0 ? '#f8fafc' : '#1f2937',
+      }, true);
       rig.root.position.set(axis === 'x' ? pos : sw, 0.14, axis === 'z' ? pos : sw);
       this.scene.add(rig.root);
-      this.npcs.push({ rig, axis, dir, sidewalkCoord: sw, pos, speed: 2.2 + Math.random() * 1.4 });
+      this.npcs.push({ rig, axis, dir, sidewalkCoord: sw, pos, speed: 1.7 + Math.random() * 1.4 });
     }
   }
 
@@ -976,7 +1827,7 @@ export class CityEngine {
   }
 
   private onWheel = (e: WheelEvent) => {
-    this.camDistOffset = Math.max(-2.5, Math.min(8, this.camDistOffset + e.deltaY * 0.004));
+    this.targetCamDistOffset = Math.max(-3.0, Math.min(10.0, this.targetCamDistOffset + e.deltaY * 0.006));
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -990,7 +1841,11 @@ export class CityEngine {
     this.keys.add(k);
 
     if (k === 'e') this.toggleEnterExit();
-    else if (k === 'c') {
+    else if (k === 'l') {
+      this.headlightsOverride = this.headlightsOverride === null ? true : !this.headlightsOverride;
+      this.updateAtmosphere();
+      this.showToast(`Headlights: ${this.headlightsOverride ? 'ON' : 'OFF'}`, '#fde047');
+    } else if (k === 'c') {
       this.camModeIdx = (this.camModeIdx + 1) % CAMERA_MODES.length;
       this.showToast(`Camera: ${CAMERA_MODES[this.camModeIdx]}`, '#38bdf8');
     } else if (k === 'h' && this.activeVehicle) cityAudio.playHorn();
@@ -1008,16 +1863,21 @@ export class CityEngine {
     this.isDraggingCam = true;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    this.camHoldTimer = 1.9;
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (this.mode !== 'playing' || !this.isDraggingCam) return;
-    const dx = e.clientX - this.lastPointerX;
-    const dy = e.clientY - this.lastPointerY;
+    if (this.mode !== 'playing') return;
+    // Supports smooth drag OR Pointer Lock free 360° mouse look!
+    const locked = document.pointerLockElement === this.renderer.domElement;
+    if (!this.isDraggingCam && !locked) return;
+    const dx = locked ? e.movementX : e.clientX - this.lastPointerX;
+    const dy = locked ? e.movementY : e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.camYaw -= dx * 0.0055;
-    this.camPitch = Math.max(0.08, Math.min(0.85, this.camPitch + dy * 0.004));
+    this.targetCamYaw -= dx * (locked ? 0.0038 : 0.0065);
+    this.targetCamPitch = Math.max(-0.22, Math.min(1.08, this.targetCamPitch + dy * (locked ? 0.003 : 0.0052)));
+    this.camHoldTimer = 1.9;
   };
 
   private onPointerUp = () => {
@@ -1063,12 +1923,17 @@ export class CityEngine {
 
   private enterVehicle(v: DrivableVehicle) {
     this.activeVehicle = v;
+    this.doorAnimVehicle = v;
+    this.doorAnimTimer = 0.55;
+    this.entryClipKind = 'enter';
+    this.entryClipTimer = 0.45;
     this.playerRig.root.visible = false;
     const marker = v.rig.group.getObjectByName('parkMarker');
     if (marker) marker.visible = false;
     this.camYaw = v.heading;
+    this.dispatchWorldEvent('VEHICLE_ENTERED');
     cityAudio.playDoor();
-    this.showToast(`Driving ${v.spec.name}`, '#facc15');
+    this.showToast(`Driving ${v.spec.name}`, '#38bdf8');
     this.emitHud();
   }
 
@@ -1076,6 +1941,10 @@ export class CityEngine {
     const v = this.activeVehicle;
     if (!v) return;
     v.speed *= 0.25;
+    this.doorAnimVehicle = v;
+    this.doorAnimTimer = 0.6;
+    this.entryClipKind = 'exit';
+    this.entryClipTimer = 0.45;
     const marker = v.rig.group.getObjectByName('parkMarker');
     if (marker) marker.visible = true;
     this.playerX = v.x + Math.cos(v.heading) * (v.spec.width * 0.9 + 1.2);
@@ -1084,9 +1953,18 @@ export class CityEngine {
     this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
     this.playerRig.root.visible = true;
     this.activeVehicle = null;
+    this.dispatchWorldEvent('VEHICLE_EXITED');
     cityAudio.updateEngine(false, 0);
     cityAudio.playDoor();
     this.emitHud();
+  }
+
+  private dropSkidMark(x: number, z: number, heading: number) {
+    const sm = this.skidPool[this.skidIdx % this.skidPool.length];
+    this.skidIdx++;
+    sm.position.set(x, 0.032, z);
+    sm.rotation.set(-Math.PI / 2, 0, heading);
+    sm.visible = true;
   }
 
   private spawnSmoke(x: number, y: number, z: number, color = '#e2e8f0') {
@@ -1100,14 +1978,15 @@ export class CityEngine {
       p.mesh.position.set(x, y, z);
       p.mesh.scale.setScalar(0.5);
       (p.mesh.material as THREE.MeshBasicMaterial).color.set(color);
-      (p.mesh.material as THREE.MeshBasicMaterial).opacity = 0.65;
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = 0.26;
+      p.mesh.scale.setScalar(0.28);
       p.mesh.visible = true;
       break;
     }
   }
 
   private resolveCollisions(x: number, z: number, r: number): { x: number; z: number; hit: boolean } {
-    let nx = Math.max(-205, Math.min(205, x));
+    let nx = Math.max(-242, Math.min(242, x));
     let nz = Math.max(-205, Math.min(198, z));
     let hit = nx !== x || nz !== z;
     for (const b of this.colliders) {
@@ -1134,38 +2013,120 @@ export class CityEngine {
 
     const sunAngle = ((h - 6) / 12) * Math.PI;
     const dayFactor = Math.max(0, Math.sin(sunAngle));
-    const duskFactor = Math.max(0, 1 - Math.abs(Math.sin(sunAngle)) * 2.2) * (h > 5 && h < 20 ? 1 : 0);
+    const goldenFactor = Math.max(0, 1 - Math.abs(Math.sin(sunAngle)) * 2.1) * (h > 4.8 && h < 20.2 ? 1 : 0);
+    const nightFactor = Math.max(0, Math.min(1, 1 - dayFactor * 2.4 - goldenFactor * 0.5));
 
-    const skyCol = new THREE.Color('#090d1f');
-    const dayCol = isRain ? new THREE.Color('#475569') : isCloudy ? new THREE.Color('#94a3b8') : isFog ? new THREE.Color('#cbd5e1') : new THREE.Color('#6dbdff');
-    const duskCol = new THREE.Color('#f97316');
-    skyCol.lerp(dayCol, dayFactor);
-    skyCol.lerp(duskCol, duskFactor * 0.48);
+    // Sky dome zenith, horizon & solar disc color blends
+    const topColor = new THREE.Color('#060b1d');
+    const horizonColor = new THREE.Color('#111827');
+    const sunColor = new THREE.Color('#fff2cc');
 
-    this.scene.background = skyCol;
+    if (isRain) {
+      topColor.set('#2c3a4c');
+      horizonColor.set('#5a6778');
+      sunColor.set('#cbd5e1');
+    } else if (isFog) {
+      topColor.set('#8094a8');
+      horizonColor.set('#cfd8df');
+      sunColor.set('#e2e8f0');
+    } else if (isCloudy) {
+      topColor.set('#466282');
+      horizonColor.set('#9fb2c7');
+      sunColor.set('#fef3c7');
+    } else {
+      topColor.lerp(new THREE.Color('#1d6eb5'), dayFactor);
+      topColor.lerp(new THREE.Color('#274d7a'), goldenFactor * 0.72);
+      horizonColor.lerp(new THREE.Color('#a4d4fc'), dayFactor);
+      horizonColor.lerp(new THREE.Color('#f79d52'), goldenFactor * 0.92);
+      sunColor.lerp(new THREE.Color('#ffcf78'), goldenFactor * 0.75);
+    }
+
+    const sunDir = new THREE.Vector3(Math.cos(sunAngle) * 1.1, Math.max(0.08, Math.sin(sunAngle) * 0.95), 0.35).normalize();
+    this.skySystem.update(this.elapsed, sunDir, topColor, horizonColor, sunColor, isRain ? 0.95 : isCloudy ? 0.85 : 0.64, nightFactor);
+    this.oceanSystem.update(this.elapsed, sunDir, horizonColor, sunColor, nightFactor > 0.6);
+
     const fog = this.scene.fog as THREE.Fog;
-    fog.color.copy(skyCol);
-    fog.near = isFog ? 26 : isRain ? 48 : 105;
-    fog.far = isFog ? 115 : isRain ? 185 : 310;
+    fog.color.copy(horizonColor);
+    fog.near = isFog ? 26 : isRain ? 50 : 90;
+    fog.far = isFog ? 120 : isRain ? 195 : 340;
 
-    this.sunLight.position.set(Math.cos(sunAngle) * 110, Math.max(18, Math.sin(sunAngle) * 140), 70);
-    this.sunLight.intensity = isRain ? 0.55 : isCloudy ? 0.85 : 0.25 + dayFactor * 1.65;
-    this.ambientLight.intensity = 0.28 + dayFactor * 0.42;
+    // Warm golden directional sunlight with low dramatic shadows at sunset!
+    this.sunLight.position.set(sunDir.x * 165, Math.max(20, sunDir.y * 165), sunDir.z * 165);
+    this.sunLight.color.copy(sunColor);
+    this.sunLight.intensity = isRain ? 0.55 : isCloudy ? 0.92 : 0.22 + dayFactor * 1.55 + goldenFactor * 1.35;
+    this.ambientLight.color.copy(horizonColor).lerp(new THREE.Color('#ffffff'), 0.35);
+    this.ambientLight.intensity = 0.25 + dayFactor * 0.32 + goldenFactor * 0.16;
+    this.hemiLight.color.copy(topColor);
+    this.hemiLight.groundColor.set(goldenFactor > 0.3 ? '#8c5e3c' : '#3a424d');
 
-    const lightsOn = dayFactor < 0.35 || isRain || isFog;
+    const lightsOn = this.headlightsOverride !== null ? this.headlightsOverride : dayFactor < 0.48 || isRain || isFog;
     this.lampBulbs.forEach((m) => m.color.set(lightsOn ? '#fde047' : '#e2e8f0'));
+    this.lampFlares.forEach((sp) => (sp.visible = lightsOn));
+    this.windowMaterials.forEach((wm) => {
+      wm.emissiveIntensity = lightsOn ? 0.68 : 0.14;
+    });
+    this.vehicles.forEach((v) => {
+      v.rig.headlightCones.forEach((c) => (c.visible = lightsOn));
+      v.rig.headlightFlares.forEach((f) => (f.material.opacity = lightsOn ? 0.85 : 0.25));
+    });
+    this.policeUnits.forEach((p) => {
+      p.rig.headlightCones.forEach((c) => (c.visible = lightsOn));
+      p.rig.headlightFlares.forEach((f) => (f.material.opacity = lightsOn ? 0.85 : 0.25));
+    });
 
-    // Wet reflective roads during rain!
+    // Realistic sunlit asphalt dry vs smoothly wet/drying road sheen coupled to roadWetness!
     this.roadMaterials.forEach((rm) => {
-      rm.roughness = isRain ? 0.16 : 0.78;
-      rm.metalness = isRain ? 0.56 : 0.08;
+      rm.roughness = 0.72 - this.roadWetness * 0.52;
+      rm.metalness = 0.04 + this.roadWetness * 0.34;
     });
     this.rainPoints.visible = isRain;
+    this.dustMotes.visible = !isRain && !isFog;
+
+    // Dispatch centralized day-phase & weather events cleanly on state transitions
+    const dayPhase: 'day' | 'sunset' | 'night' = nightFactor > 0.55 ? 'night' : goldenFactor > 0.35 ? 'sunset' : 'day';
+    if (dayPhase !== this.lastDayPhase) {
+      this.lastDayPhase = dayPhase;
+      this.dispatchWorldEvent(dayPhase === 'night' ? 'NIGHT_STARTED' : dayPhase === 'sunset' ? 'SUNSET_STARTED' : 'SUNRISE_STARTED');
+    }
+    if (this.settings.weather !== this.lastWeatherEv) {
+      const prev = this.lastWeatherEv;
+      this.lastWeatherEv = this.settings.weather;
+      if (this.settings.weather === 'rain') {
+        this.dispatchWorldEvent('RAIN_STARTED');
+        this.dispatchWorldEvent('STORM_STARTED');
+      } else if (prev === 'rain') {
+        this.dispatchWorldEvent('RAIN_STOPPED');
+      }
+      this.dispatchWorldEvent('WIND_CHANGED');
+    }
+
+    // Re-bake PMREM IBL environment map when lighting mood changes significantly (for real sky reflections on cars & glass!)
+    const bucket = Math.round(h * 2) * 10 + (isRain ? 1 : isCloudy ? 2 : isFog ? 3 : 0);
+    if (bucket !== this.lastEnvBucket) {
+      this.lastEnvBucket = bucket;
+      const envScene = new THREE.Scene();
+      const envDome = new THREE.Mesh(
+        new THREE.SphereGeometry(20, 16, 12),
+        new THREE.MeshBasicMaterial({ color: horizonColor, side: THREE.BackSide })
+      );
+      const envTop = new THREE.Mesh(
+        new THREE.SphereGeometry(18, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.45),
+        new THREE.MeshBasicMaterial({ color: topColor, side: THREE.BackSide })
+      );
+      envScene.add(envDome, envTop);
+      if (this.envRenderTarget) this.envRenderTarget.dispose();
+      this.envRenderTarget = this.pmremGenerator.fromScene(envScene, 0.04);
+      this.scene.environment = this.envRenderTarget.texture;
+    }
   }
 
   private getDistrict(x: number, z: number): string {
+    if (x < -150) return 'Countryside Hills';
+    if (x > 150) return 'Industrial Dockyard';
     if (z > 148) return 'Sunset Beach';
+    if (z >= 108 && z <= 148) return 'Sunset Boulevard';
     if (Math.hypot(x, z) < 38) return 'Central Park';
+    if (x < -44 && z > 44) return 'Auto Showroom';
     if (x < -44 && Math.abs(z) < 44) return 'Auto Garage District';
     if (x > 44 && Math.abs(z) < 44) return 'Fuel & Industrial';
     if (z < -60) return 'Downtown Skyscrapers';
@@ -1179,19 +2140,44 @@ export class CityEngine {
     this.lastTs = ts;
     this.elapsed += dt;
 
-    // Gentle living city orbit camera on Main Menu
+    // Smooth living world wetness (wets quickly in rain, dries slowly after!) & dynamic wind intensity
+    const targetWet = this.settings.weather === 'rain' ? 1 : 0;
+    const wetRate = targetWet > this.roadWetness ? 0.22 : 0.04;
+    this.roadWetness += (targetWet - this.roadWetness) * Math.min(1, dt * wetRate);
+    const targetWind = this.settings.weather === 'rain' ? 1.0 : this.settings.weather === 'cloudy' ? 0.55 : 0.28;
+    this.windStrength += (targetWind - this.windStrength) * Math.min(1, dt * 0.6);
+
+    // Animate living palms (wind-scaled!), ocean waves, sky clouds, flocking birds, seated locals & coastal chopper!
+    this.skySystem.uniforms.uTime.value = this.elapsed * (0.85 + this.windStrength * 0.7);
+    this.oceanSystem.update(
+      this.elapsed * (0.85 + this.windStrength * 0.55),
+      this.skySystem.uniforms.uSunDir.value,
+      this.skySystem.uniforms.uHorizonColor.value,
+      this.skySystem.uniforms.uSunColor.value,
+      this.skySystem.uniforms.uNightFactor.value > 0.6
+    );
+    this.palmManager.updateWind(this.elapsed * (0.85 + this.windStrength * 1.15));
+    this.wildlife.update(dt, this.elapsed, this.windStrength, this.playerX, this.playerZ, (ev) => this.dispatchWorldEvent(ev));
+    this.chopper.update(this.elapsed, dt);
+    this.seatedNpcs.forEach((s, i) => s.update(dt, this.elapsed + i, 'sit'));
+
+    // Gentle cinematic glide along palm-lined Sunset Boulevard on Main Menu!
+    // Subtle living city atmosphere polish on sunset coastal sidewalk
+    this.dustMotes.position.y = Math.sin(this.elapsed * 0.4) * 0.6;
+    this.dustMotes.position.x = Math.cos(this.elapsed * 0.25) * 1.4;
+
     if (this.mode === 'menu') {
-      const a = this.elapsed * 0.14;
-      this.camera.position.set(Math.sin(a) * 58, 28, Math.cos(a) * 58);
-      this.camera.lookAt(0, 6, 0);
+      const sway = Math.sin(this.elapsed * 0.18) * 3.5;
+      this.camera.position.set(-34 + sway * 0.4, 3.8 + Math.sin(this.elapsed * 0.22) * 0.45, 130.5);
+      this.camera.lookAt(14, 3.2, 128);
       this.updateTraffic(dt);
       this.updateNpcs(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.renderFrame();
       return;
     }
 
     if (this.mode === 'paused') {
-      this.renderer.render(this.scene, this.camera);
+      this.renderFrame();
       return;
     }
 
@@ -1227,7 +2213,7 @@ export class CityEngine {
       this.sunLight.intensity = 0.55 + this.stormFlash * 2.8;
     }
 
-    // Police cruiser siren flashing lightbar!
+    // Police cruiser siren flashing lightbar (both player cruisers & AI patrol units!)
     const flashOn = Math.floor(this.elapsed * 7) % 2 === 0;
     this.vehicles.forEach((v) => {
       if (v.rig.sirenRed && v.rig.sirenBlue) {
@@ -1235,20 +2221,117 @@ export class CityEngine {
         (v.rig.sirenBlue.material as THREE.MeshBasicMaterial).color.set(flashOn ? '#0c4a6e' : '#38bdf8');
       }
     });
+    if (this.showroomSpinner) this.showroomSpinner.rotation.y += dt * 0.55;
+    // Ambient surf audio grows richer closer to Sunset Beach!
+    const beachProx = Math.max(0, Math.min(1, (this.playerZ - 110) / 70));
+    cityAudio.updateAmbience(this.mode === 'playing', beachProx);
+
+    // Hinged driver door swing animation
+    if (this.doorAnimTimer > 0 && this.doorAnimVehicle?.rig.doorPivot) {
+      this.doorAnimTimer = Math.max(0, this.doorAnimTimer - dt);
+      const swing = Math.sin((this.doorAnimTimer / 0.55) * Math.PI) * 1.15;
+      this.doorAnimVehicle.rig.doorPivot.rotation.y = swing;
+    }
+
+    if (this.entryClipTimer > 0) this.entryClipTimer = Math.max(0, this.entryClipTimer - dt);
 
     if (this.missionBannerTimer > 0) {
       this.missionBannerTimer -= dt;
       if (this.missionBannerTimer <= 0) this.missionBanner = null;
     }
 
+    // Tick active Jail sentence countdown smoothly
+    if (this.jailState && this.jailState.active && this.jailState.remainingSec > 0) {
+      this.jailState = {
+        ...this.jailState,
+        remainingSec: Math.max(0, this.jailState.remainingSec - dt),
+      };
+    }
+
+    // Animate Beach Club glowing LED floor tiles
+    if (this.danceTiles.length > 0) {
+      const palette = ['#ec4899', '#38bdf8', '#a855f7', '#f59e0b', '#14b8a6'];
+      const beat = Math.floor(this.elapsed * 2.5);
+      this.danceTiles.forEach((m, i) => m.color.set(palette[(i + beat) % palette.length]));
+    }
+
+    // Animate 16 adult female NPCs (walk, dance, sit, talk toward player!)
+    for (const f of this.femaleNpcs) {
+      const distP = Math.hypot(f.x - this.playerX, f.z - this.playerZ);
+      if (this.activeSocialNpcId === f.profile.id) {
+        f.rig.root.rotation.y = Math.atan2(-(this.playerX - f.x), -(this.playerZ - f.z));
+        f.rig.update(dt, this.elapsed + f.walkOffset, 'talk');
+      } else if (f.profile.activity === 'dance') {
+        f.rig.update(dt, this.elapsed + f.walkOffset, 'dance');
+      } else if (f.profile.activity === 'sit') {
+        f.rig.update(dt, this.elapsed + f.walkOffset, 'sit');
+      } else if (f.profile.activity === 'walk' && distP > 4) {
+        f.x = f.profile.homeX + Math.sin(this.elapsed * 0.45 + f.walkOffset) * 7.5;
+        f.rig.root.position.set(f.x, 0.14, f.z);
+        f.rig.root.rotation.y = Math.cos(this.elapsed * 0.45 + f.walkOffset) >= 0 ? -Math.PI / 2 : Math.PI / 2;
+        f.rig.update(dt, this.elapsed + f.walkOffset, 'walk');
+      } else {
+        if (distP < 7) {
+          f.rig.root.rotation.y = Math.atan2(-(this.playerX - f.x), -(this.playerZ - f.z));
+        }
+        f.rig.update(dt, this.elapsed + f.walkOffset, 'idle');
+      }
+    }
+
+    // Animate uniformed male/female police officers on patrol
+    for (const o of this.policeOfficers) {
+      if (this.wantedLevel > 0 && !this.busted && Math.hypot(this.playerX - o.x, this.playerZ - o.z) < 42) {
+        const dx = this.playerX - o.x;
+        const dz = this.playerZ - o.z;
+        const d = Math.hypot(dx, dz) || 1;
+        if (d > 2.4) {
+          o.x += (dx / d) * 6.5 * dt;
+          o.z += (dz / d) * 6.5 * dt;
+          o.rig.root.position.set(o.x, 0.14, o.z);
+          o.rig.root.rotation.y = Math.atan2(-dx, -dz);
+          o.rig.update(dt, this.elapsed + o.phase, 'sprint');
+        } else {
+          o.rig.update(dt, this.elapsed + o.phase, 'talk');
+        }
+      } else {
+        o.x = o.baseX + Math.sin(this.elapsed * 0.35 + o.phase) * 4.5;
+        o.rig.root.position.set(o.x, 0.14, o.z);
+        o.rig.root.rotation.y = Math.cos(this.elapsed * 0.35 + o.phase) >= 0 ? -Math.PI / 2 : Math.PI / 2;
+        o.rig.update(dt, this.elapsed + o.phase, 'walk');
+      }
+    }
+
     // Active gameplay updates
-    if (this.activeVehicle) {
-      this.updateVehicleControl(dt);
-    } else {
-      this.updatePlayerWalk(dt);
+    if (!this.busted && !this.jailState && !this.activeSocialNpcId) {
+      if (this.inHeli) {
+        this.updateHeliControl(dt);
+      } else if (this.activeVehicle) {
+        this.updateVehicleControl(dt);
+      } else {
+        this.updatePlayerWalk(dt);
+      }
+    }
+
+    // Speeding traffic-rule warning & periodic autonomous NPC dispatch event
+    if (this.speedWarnCooldown > 0) this.speedWarnCooldown -= dt;
+    if (this.mode === 'playing' && this.activeVehicle && !this.busted) {
+      const kmh = Math.abs(this.activeVehicle.speed) * 3.6;
+      if (kmh > 120 && this.speedWarnCooldown <= 0) {
+        this.speedWarnCooldown = 14;
+        this.raiseWanted('Speeding Violation');
+      }
+    }
+    this.npcEventTimer -= dt;
+    if (this.mode === 'playing' && this.npcEventTimer <= 0) {
+      this.npcEventTimer = 38 + Math.random() * 20;
+      if (this.wantedLevel === 0) {
+        this.policeStatus = 'Dispatch: Patrol checking NPC disturbance near Downtown Plaza';
+        this.showToast('Dispatch: Police unit responding to NPC incident', '#60a5fa');
+      }
     }
 
     this.updateTraffic(dt);
+    this.updatePolicePursuit(dt, flashOn);
     this.updateNpcs(dt);
     this.updateCollectiblesAndMission(dt);
     this.updateEffects(dt);
@@ -1276,7 +2359,7 @@ export class CityEngine {
       this.cb.onSavePosition(px, pz);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame();
 
     this.hudTimer += dt;
     if (this.hudTimer >= 0.07) {
@@ -1313,7 +2396,8 @@ export class CityEngine {
       const res = this.resolveCollisions(nx, nz, 0.75);
       this.playerX = res.x;
       this.playerZ = res.z;
-      this.playerHeading = Math.atan2(-mx, -mz);
+      const desiredHeading = Math.atan2(-mx, -mz);
+      this.playerHeading = lerpAngle(this.playerHeading, desiredHeading, dt * 12);
 
       this.footstepTimer -= dt;
       if (this.footstepTimer <= 0 && this.playerY <= 0.05) {
@@ -1336,8 +2420,17 @@ export class CityEngine {
 
     this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
     this.playerRig.root.rotation.y = this.playerHeading;
-    const mode = this.playerY > 0.15 ? 'jump' : sprinting ? 'run' : moving ? 'walk' : 'idle';
-    this.playerRig.update(dt, this.elapsed, mode);
+    const mode =
+      this.entryClipTimer > 0
+        ? this.entryClipKind
+        : this.playerY > 0.15
+          ? 'jump'
+          : sprinting
+            ? 'sprint'
+            : moving
+              ? 'walk'
+              : 'idle';
+    this.playerRig.update(dt, this.elapsed, mode, 1 - this.entryClipTimer / 0.45);
   }
 
   private updateVehicleControl(dt: number) {
@@ -1359,14 +2452,15 @@ export class CityEngine {
     }
     const hasFuel = v.fuel > 0.1;
 
-    // Acceleration / Braking / Reverse
+    // Realistic weather-coupled tire grip & braking distance!
+    const gripFactor = 1 - this.roadWetness * 0.32;
     if (accelInput > 0.08 && hasFuel) {
-      v.speed += v.spec.accel * accelInput * dt;
-      if (Math.random() < dt * 8) {
-        this.spawnSmoke(v.x + Math.sin(v.heading) * (v.spec.length * 0.48), 0.35, v.z + Math.cos(v.heading) * (v.spec.length * 0.48), '#cbd5e1');
+      v.speed += v.spec.accel * accelInput * (0.88 + 0.12 * gripFactor) * dt;
+      if (Math.random() < dt * 5) {
+        this.spawnSmoke(v.x + Math.sin(v.heading) * (v.spec.length * 0.48), 0.32, v.z + Math.cos(v.heading) * (v.spec.length * 0.48), '#cbd5e1');
       }
     } else if (accelInput < -0.08 && hasFuel) {
-      if (v.speed > 1.5) v.speed -= v.spec.braking * dt;
+      if (v.speed > 1.5) v.speed -= v.spec.braking * gripFactor * dt;
       else v.speed += v.spec.accel * 0.6 * accelInput * dt;
     } else {
       v.speed *= Math.max(0, 1 - dt * 1.45);
@@ -1377,10 +2471,14 @@ export class CityEngine {
 
     if (handbrake) {
       v.speed *= Math.max(0, 1 - dt * 2.8);
-      if (Math.abs(v.speed) > 9) {
+      if (Math.abs(v.speed) > 8) {
         if (!v.drifting) cityAudio.playBrakeScreech();
         v.drifting = true;
         this.spawnSmoke(v.x, 0.25, v.z, '#e2e8f0');
+        if (!isBike) {
+          this.dropSkidMark(v.x - Math.cos(v.heading) * 0.72, v.z + Math.sin(v.heading) * 0.72, v.heading);
+          this.dropSkidMark(v.x + Math.cos(v.heading) * 0.72, v.z - Math.sin(v.heading) * 0.72, v.heading);
+        }
       }
     } else {
       v.drifting = false;
@@ -1412,10 +2510,13 @@ export class CityEngine {
     v.rig.group.position.set(v.x, 0, v.z);
     v.rig.group.rotation.set(v.pitchX, v.heading, v.tiltZ);
 
-    // Front wheel steering turn + wheel spin & brake lights
+    // Front wheel steering turn + wheel spin + LIVE steering wheel rotation + brake lights!
     v.rig.frontPivots.forEach((fp) => {
       fp.rotation.y = steerInput * 0.34;
     });
+    if (v.rig.steeringWheel) {
+      v.rig.steeringWheel.rotation.z = steerInput * 1.15;
+    }
     v.rig.wheels.forEach((w) => {
       w.rotation.x -= v.speed * dt * 2.1;
     });
@@ -1437,9 +2538,21 @@ export class CityEngine {
     this.playerX = v.x;
     this.playerZ = v.z;
 
-    cityAudio.updateEngine(true, Math.abs(v.speed) / v.spec.maxSpeed, isBike);
-    if (!this.isDraggingCam) {
-      this.camYaw += (v.heading - this.camYaw) * Math.min(1, dt * 4.5);
+    const audioProfile = isBike
+      ? 'bike'
+      : v.spec.category === 'supercar' || v.spec.category === 'sports'
+        ? 'supercar'
+        : v.spec.category === 'suv' || v.spec.category === 'offroad' || v.spec.category === 'truck'
+          ? 'suv'
+          : v.spec.category === 'sedan'
+            ? 'luxury'
+            : 'default';
+    cityAudio.updateEngine(true, Math.abs(v.speed) / v.spec.maxSpeed, isBike, audioProfile);
+    // Smooth shortest-angle follow behind vehicle when moving (respecting free mouse-look hold timer!)
+    if (!this.isDraggingCam && this.camHoldTimer <= 0 && CAMERA_MODES[this.camModeIdx] !== 'Orbit') {
+      const followYaw = v.speed < -1.8 ? v.heading + Math.PI : v.heading;
+      const followRate = Math.abs(v.speed) > 1.2 ? 4.2 : 1.2;
+      this.targetCamYaw = lerpAngle(this.targetCamYaw, followYaw, dt * followRate);
     }
   }
 
@@ -1464,13 +2577,141 @@ export class CityEngine {
       if (t.axis === 'x') t.mesh.position.set(t.pos, 0, t.laneCoord + t.dir * 4.1);
       else t.mesh.position.set(t.laneCoord - t.dir * 4.1, 0, t.pos);
 
-      // Gentle bumper collision against active vehicle
+      // Gentle bumper collision against active vehicle (+ raises Wanted Level on hard rams!)
       if (this.mode === 'playing' && this.activeVehicle) {
         const d = Math.hypot(t.mesh.position.x - this.activeVehicle.x, t.mesh.position.z - this.activeVehicle.z);
         if (d < t.halfWid + this.activeVehicle.spec.width * 0.72 + 1.2) {
+          if (Math.abs(this.activeVehicle.speed) > 14) {
+            this.raiseWanted();
+          }
           this.activeVehicle.speed *= -0.35;
-          cityAudio.playCrash(false);
+          cityAudio.playCrash(Math.abs(this.activeVehicle.speed) > 10);
         }
+      }
+    }
+  }
+
+  private raiseWanted(crime = 'Vehicle Collision') {
+    this.lastCrime = crime;
+    if (this.wantedLevel < 5) {
+      this.wantedLevel++;
+      this.evadeTimer = 0;
+      this.policeStatus = this.wantedLevel === 1
+        ? `Warning: ${crime} — Officer approaching`
+        : `Pursuit ★${this.wantedLevel}: ${crime}`;
+      this.showToast(`WANTED ★${this.wantedLevel}: ${crime}`, '#ef4444');
+    } else {
+      this.evadeTimer = 0;
+    }
+  }
+
+  private updatePolicePursuit(dt: number, flashOn: boolean) {
+    const px = this.activeVehicle ? this.activeVehicle.x : this.playerX;
+    const pz = this.activeVehicle ? this.activeVehicle.z : this.playerZ;
+    let closestDist = 9999;
+
+    for (const p of this.policeUnits) {
+      p.chasing = this.wantedLevel > 0 && !this.busted;
+      if (p.rig.sirenRed && p.rig.sirenBlue) {
+        const active = p.chasing;
+        (p.rig.sirenRed.material as THREE.MeshBasicMaterial).color.set(
+          active && flashOn ? '#ff2244' : '#3f0a0a'
+        );
+        (p.rig.sirenBlue.material as THREE.MeshBasicMaterial).color.set(
+          active && !flashOn ? '#38bdf8' : active ? '#0c4a6e' : '#1e3a8a'
+        );
+      }
+
+      const dToPlayer = Math.hypot(px - p.x, pz - p.z);
+      if (dToPlayer < closestDist) closestDist = dToPlayer;
+
+      let tx: number;
+      let tz: number;
+      if (p.chasing) {
+        tx = px;
+        tz = pz;
+        p.speed = Math.min(34, 15 + this.wantedLevel * 3.8);
+      } else {
+        const rc = ROAD_COORDS[p.patrolTargetIdx % ROAD_COORDS.length];
+        tx = rc;
+        tz = ROAD_COORDS[(p.patrolTargetIdx + 1) % ROAD_COORDS.length];
+        p.speed = 11.5;
+        if (Math.hypot(tx - p.x, tz - p.z) < 8) {
+          p.patrolTargetIdx = (p.patrolTargetIdx + 1) % ROAD_COORDS.length;
+        }
+      }
+
+      const desiredH = Math.atan2(-(tx - p.x), -(tz - p.z));
+      let dh = desiredH - p.heading;
+      while (dh > Math.PI) dh -= Math.PI * 2;
+      while (dh < -Math.PI) dh += Math.PI * 2;
+      p.heading += Math.max(-2.4 * dt, Math.min(2.4 * dt, dh));
+
+      const nx = p.x - Math.sin(p.heading) * p.speed * dt;
+      const nz = p.z - Math.cos(p.heading) * p.speed * dt;
+      const col = this.resolveCollisions(nx, nz, 1.8);
+      p.x = col.x;
+      p.z = col.z;
+      p.rig.group.position.set(p.x, 0, p.z);
+      p.rig.group.rotation.y = p.heading;
+      p.rig.wheels.forEach((w) => {
+        w.rotation.x -= p.speed * dt * 1.9;
+      });
+    }
+
+    cityAudio.setSiren(this.mode === 'playing' && this.wantedLevel > 0 && closestDist < 95);
+
+    if (this.wantedLevel > 0 && this.mode === 'playing' && !this.busted) {
+      const playerSpeed = this.activeVehicle ? Math.abs(this.activeVehicle.speed) : 0;
+      if (closestDist > 56) {
+        this.evadeTimer += dt;
+        if (this.evadeTimer >= 8) {
+          this.evadeTimer = 0;
+          this.wantedLevel--;
+          if (this.wantedLevel === 0) {
+            this.cash += 300;
+            this.cb.onCashGain(300);
+            this.showToast('ESCAPED POLICE! +$300', '#22c55e');
+          }
+        }
+      } else {
+        this.evadeTimer = Math.max(0, this.evadeTimer - dt * 1.5);
+      }
+
+      if (closestDist < 7.5 && playerSpeed < 2.2) {
+        this.bustTimer += dt;
+        if (this.bustTimer >= 2.4) {
+          const fine = 150 + this.wantedLevel * 100;
+          const sentenceSec = 6 + this.wantedLevel * 3;
+          const wl = this.wantedLevel;
+          this.busted = true;
+          this.bustTimer = 0;
+          this.cash = Math.max(0, this.cash - fine);
+          this.cb.onCashGain(-fine);
+          const rec: ArrestRecord = {
+            id: `arr_${Date.now()}`,
+            crime: this.lastCrime,
+            wantedLevel: wl,
+            fine,
+            sentenceSec,
+            at: new Date().toISOString(),
+          };
+          this.cb.onArrest(rec);
+          this.jailState = {
+            active: true,
+            crime: this.lastCrime,
+            wantedLevel: wl,
+            fine,
+            remainingSec: sentenceSec,
+            totalSec: sentenceSec,
+          };
+          this.policeStatus = 'Suspect booked at Metro Police Station';
+          cityAudio.setSiren(false);
+          cityAudio.playBusted();
+          this.emitHud();
+        }
+      } else {
+        this.bustTimer = Math.max(0, this.bustTimer - dt);
       }
     }
   }
@@ -1550,8 +2791,17 @@ export class CityEngine {
     }
   }
 
+  private dispatchWorldEvent(event: WorldEventName) {
+    const entry = { event, at: new Date().toISOString() };
+    this.worldEventLog.push(entry);
+    if (this.worldEventLog.length > 50) this.worldEventLog.shift();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('citylife:event', { detail: entry }));
+    }
+  }
+
   private updateEffects(dt: number) {
-    // Smoke particles
+    // Wispy realistic smoke particles
     for (const p of this.smokePool) {
       if (!p.active) continue;
       p.life -= dt;
@@ -1563,8 +2813,8 @@ export class CityEngine {
       p.mesh.position.x += p.vx * dt;
       p.mesh.position.y += p.vy * dt;
       p.mesh.position.z += p.vz * dt;
-      p.mesh.scale.addScalar(dt * 1.4);
-      (p.mesh.material as THREE.MeshBasicMaterial).opacity = p.life * 0.85;
+      p.mesh.scale.addScalar(dt * 0.85);
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = p.life * 0.32;
     }
 
     // Rain falling relative to player/vehicle
@@ -1589,64 +2839,123 @@ export class CityEngine {
   }
 
   private updateCamera(dt: number) {
-    const px = this.activeVehicle ? this.activeVehicle.x : this.playerX;
-    const py = this.activeVehicle ? 1.5 : this.playerY + 1.85;
-    const pz = this.activeVehicle ? this.activeVehicle.z : this.playerZ;
+    // Tick free-look grace timer & apply silky-smooth damped angular + zoom interpolation!
+    if (!this.isDraggingCam && this.camHoldTimer > 0) {
+      this.camHoldTimer = Math.max(0, this.camHoldTimer - dt);
+    }
+    // Optional gentle slow orbit in 'Orbit' cinematic camera mode (C key)
+    if (CAMERA_MODES[this.camModeIdx] === 'Orbit' && !this.isDraggingCam && this.camHoldTimer <= 0) {
+      this.targetCamYaw += dt * 0.32;
+    }
 
-    if (this.activeVehicle && CAMERA_MODES[this.camModeIdx] === 'Hood') {
-      const fx = -Math.sin(this.activeVehicle.heading);
-      const fz = -Math.cos(this.activeVehicle.heading);
-      this.camera.position.set(px + fx * 0.4, py + 0.65, pz + fz * 0.4);
-      this.camera.lookAt(px + fx * 30, py + 0.4, pz + fz * 30);
+    // Hold 'V' for instant smooth 180° look-back rear view while driving or walking!
+    const lookBack = this.keys.has('v');
+    const desiredYaw = lookBack ? this.targetCamYaw + Math.PI : this.targetCamYaw;
+
+    this.camYaw = lerpAngle(this.camYaw, desiredYaw, dt * 11);
+    this.camPitch += (this.targetCamPitch - this.camPitch) * Math.min(1, dt * 11);
+    this.camDistOffset += (this.targetCamDistOffset - this.camDistOffset) * Math.min(1, dt * 10);
+
+    const px = this.inHeli ? this.heliX : this.activeVehicle ? this.activeVehicle.x : this.playerX;
+    const py = this.inHeli ? this.heliY + 1.2 : this.activeVehicle ? 1.5 : this.playerY + 1.75;
+    const pz = this.inHeli ? this.heliZ : this.activeVehicle ? this.activeVehicle.z : this.playerZ;
+
+    if ((this.activeVehicle || this.inHeli) && CAMERA_MODES[this.camModeIdx] === 'Hood') {
+      const h = this.inHeli ? this.heliHeading : this.activeVehicle!.heading;
+      const yaw = lookBack ? h + Math.PI : h;
+      const fx = -Math.sin(yaw);
+      const fz = -Math.cos(yaw);
+      this.camera.position.set(px + fx * 0.6, py + 0.55, pz + fz * 0.6);
+      this.camera.lookAt(px + fx * 30, py + (this.inHeli ? -1.5 : 0.4), pz + fz * 30);
+    } else if ((this.activeVehicle || this.inHeli) && CAMERA_MODES[this.camModeIdx] === 'Cockpit') {
+      // Interior driver-seat cockpit camera showing dashboard & rotating steering wheel!
+      const h = this.inHeli ? this.heliHeading : this.activeVehicle!.heading;
+      const yaw = lookBack ? h + Math.PI : h;
+      const fx = -Math.sin(yaw);
+      const fz = -Math.cos(yaw);
+      const rx = Math.cos(yaw);
+      const rz = -Math.sin(yaw);
+      const seatOffset = this.inHeli ? 0 : -0.36;
+      this.camera.position.set(px + rx * seatOffset - fx * 0.12, py - 0.15, pz + rz * seatOffset - fz * 0.12);
+      this.camera.lookAt(px + rx * seatOffset + fx * 22, py - 0.1, pz + rz * seatOffset + fz * 22);
     } else {
-      const dist = Math.max(
-        4.5,
-        (this.activeVehicle ? (CAMERA_MODES[this.camModeIdx] === 'Wide' ? 14.5 : 9.8) : 6.8) + this.camDistOffset
-      );
-      const height = this.activeVehicle ? (CAMERA_MODES[this.camModeIdx] === 'Wide' ? 6.2 : 3.9) : 2.9;
-      const tx = px + Math.sin(this.camYaw) * Math.cos(this.camPitch) * dist;
-      const tz = pz + Math.cos(this.camYaw) * Math.cos(this.camPitch) * dist;
-      const ty = py + height + Math.sin(this.camPitch) * 2.2;
-      this.camera.position.lerp(new THREE.Vector3(tx, ty, tz), Math.min(1, dt * 8));
-      this.camera.lookAt(px, py + 0.3, pz);
+      const isWide = CAMERA_MODES[this.camModeIdx] === 'Wide' || CAMERA_MODES[this.camModeIdx] === 'Orbit';
+      const baseDist = this.inHeli ? 15.5 : this.activeVehicle ? (isWide ? 14.2 : 9.4) : (isWide ? 9.5 : 6.2);
+      const dist = Math.max(3.6, baseDist + this.camDistOffset);
+      const baseHeight = this.inHeli ? 4.8 : this.activeVehicle ? (isWide ? 5.2 : 2.9) : 1.75;
+
+      const cosP = Math.cos(this.camPitch);
+      const tx = px + Math.sin(this.camYaw) * cosP * dist;
+      const tz = pz + Math.cos(this.camYaw) * cosP * dist;
+      // Ground-safe camera floor clamp so looking up at sunset/sky never clips underground!
+      const ty = Math.max(0.68, py + baseHeight + Math.sin(this.camPitch) * dist * 0.52);
+
+      this.camera.position.lerp(new THREE.Vector3(tx, ty, tz), Math.min(1, dt * 10));
+      this.camLookPos.lerp(new THREE.Vector3(px, py + (this.activeVehicle ? 0.35 : 0.12), pz), Math.min(1, dt * 12));
+      this.camera.lookAt(this.camLookPos);
     }
 
     // Dynamic FOV boost at high driving speed
     const targetFov = this.activeVehicle
-      ? 62 + (Math.abs(this.activeVehicle.speed) / this.activeVehicle.spec.maxSpeed) * 16
-      : 62;
+      ? 60 + (Math.abs(this.activeVehicle.speed) / this.activeVehicle.spec.maxSpeed) * 16
+      : 60;
     if (Math.abs(this.camera.fov - targetFov) > 0.15) {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 5);
       this.camera.updateProjectionMatrix();
     }
   }
 
+  private renderFrame() {
+    if (this.contextLost) return;
+    if (this.useComposerFallback) {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+    try {
+      this.composer.render();
+    } catch (err) {
+      console.warn('EffectComposer failed, switching to direct WebGL renderer:', err);
+      this.useComposerFallback = true;
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
   private emitHud() {
-    const px = this.activeVehicle ? this.activeVehicle.x : this.playerX;
-    const pz = this.activeVehicle ? this.activeVehicle.z : this.playerZ;
-    const nearest = !this.activeVehicle ? this.findNearestVehicle(5.6) : null;
+    const px = this.inHeli ? this.heliX : this.activeVehicle ? this.activeVehicle.x : this.playerX;
+    const pz = this.inHeli ? this.heliZ : this.activeVehicle ? this.activeVehicle.z : this.playerZ;
+    const nearest = !this.activeVehicle && !this.inHeli ? this.findNearestVehicle(5.6) : null;
+    const nearestNpc = !this.activeVehicle && !this.inHeli && !this.activeSocialNpcId ? this.findNearestFemaleNpc(4.8) : null;
+    const nearHeli = !this.activeVehicle && !this.inHeli && Math.hypot(px - this.heliX, pz - this.heliZ) < 9 && this.heliY < 4;
 
     let promptText: string | null = null;
-    if (nearest) promptText = `Press E to drive ${nearest.spec.name}`;
+    if (nearHeli) promptText = 'Press E to fly Sky Chopper';
+    else if (nearest) promptText = `Press E to drive ${nearest.spec.name}`;
+    else if (nearestNpc) promptText = `Press E to talk to ${nearestNpc.name} (${nearestNpc.age})`;
     else if (Math.hypot(px - -88, pz - -26) < 22) promptText = 'Press F for Auto Garage / Repair';
     else if (Math.hypot(px - 88, pz - -24) < 20 && this.activeVehicle) promptText = 'Press F to Refuel & Repair';
 
-    const speedKmh = this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6) : 0;
-    const gear = !this.activeVehicle
-      ? '—'
-      : this.activeVehicle.speed < -0.6
-        ? 'R'
-        : speedKmh < 2
-          ? 'N'
-          : speedKmh < 32
-            ? '1'
-            : speedKmh < 60
-              ? '2'
-              : speedKmh < 92
-                ? '3'
-                : speedKmh < 126
-                  ? '4'
-                  : '5';
+    const speedKmh = this.inHeli
+      ? Math.round(Math.abs(this.heliSpeed) * 3.6)
+      : this.activeVehicle
+        ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6)
+        : 0;
+    const gear = this.inHeli
+      ? `ALT ${Math.round(this.heliY)}m`
+      : !this.activeVehicle
+        ? '—'
+        : this.activeVehicle.speed < -0.6
+          ? 'R'
+          : speedKmh < 2
+            ? 'N'
+            : speedKmh < 32
+              ? '1'
+              : speedKmh < 60
+                ? '2'
+                : speedKmh < 92
+                  ? '3'
+                  : speedKmh < 126
+                    ? '4'
+                    : '5';
 
     const hh = Math.floor(this.settings.timeOfDay) % 24;
     const mm = Math.floor((this.settings.timeOfDay % 1) * 60);
@@ -1672,9 +2981,9 @@ export class CityEngine {
       cash: this.cash,
       speedKmh,
       gear,
-      inVehicle: Boolean(this.activeVehicle),
+      inVehicle: Boolean(this.activeVehicle || this.inHeli),
       isBike: Boolean(this.activeVehicle && isBikeCategory(this.activeVehicle.spec.category)),
-      vehicleName: this.activeVehicle?.spec.name ?? null,
+      vehicleName: this.inHeli ? 'Sky Chopper' : (this.activeVehicle?.spec.name ?? null),
       vehicleHealth: this.activeVehicle ? Math.round(this.activeVehicle.health) : 100,
       vehicleFuel: this.activeVehicle ? Math.round(this.activeVehicle.fuel) : 100,
       cameraLabel: CAMERA_MODES[this.camModeIdx],
@@ -1682,6 +2991,13 @@ export class CityEngine {
       district: this.getDistrict(px, pz),
       weather: this.settings.weather,
       timeLabel,
+      wantedLevel: this.wantedLevel,
+      evadeProgress: Math.min(1, this.evadeTimer / 8),
+      policeAlert: this.wantedLevel > 0,
+      policeStatus: this.policeStatus,
+      arrestProgress: Math.min(1, this.bustTimer / 2.4),
+      busted: this.busted,
+      jail: this.jailState,
       gpsLabel: activeTarget ? 'MISSION' : this.waypoint ? 'WAYPOINT' : null,
       gpsDistanceM,
       gpsAngleDeg,
@@ -1709,6 +3025,7 @@ export class CityEngine {
           ...this.vehicles.map((v) => ({ x: v.x, z: v.z, isTraffic: false, isCurrent: v === this.activeVehicle })),
           ...this.traffic.map((t) => ({ x: t.mesh.position.x, z: t.mesh.position.z, isTraffic: true, isCurrent: false })),
         ],
+        police: this.policeUnits.map((p) => ({ x: p.x, z: p.z, chasing: p.chasing })),
         npcs: this.npcs.map((n) => ({ x: n.rig.root.position.x, z: n.rig.root.position.z })),
         collectibles: COLLECTIBLE_SPOTS.filter((c) => !this.collectedIds.has(c.id)).map((c) => ({ x: c.x, z: c.z })),
         activeTarget,
@@ -1723,6 +3040,8 @@ export class CityEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(Math.max(256, Math.floor(w / 2)), Math.max(256, Math.floor(h / 2)));
   }
 
   public dispose() {
@@ -1737,6 +3056,11 @@ export class CityEngine {
     window.removeEventListener('pointerup', this.onPointerUp);
     cityAudio.updateEngine(false, 0);
     cityAudio.setRain(false);
+    cityAudio.setSiren(false);
+    cityAudio.updateAmbience(false, 0);
+    if (this.envRenderTarget) this.envRenderTarget.dispose();
+    this.pmremGenerator.dispose();
+    this.composer.dispose();
     this.renderer.dispose();
   }
 }

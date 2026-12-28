@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { CitySettings, SaveState } from '@/types/world';
+import { ArrestRecord, CitySettings, RelationshipRecord, RelationshipStage, SaveState } from '@/types/world';
 import { getVehicleById } from '@/data/catalog';
 
 interface CityStore extends SaveState {
@@ -10,6 +10,8 @@ interface CityStore extends SaveState {
   selectCharacter: (characterId: string) => void;
   completeMission: (missionId: string, reward: number) => void;
   collectItem: (collectibleId: string, value: number) => void;
+  recordSocial: (npcId: string, delta: number, stage: RelationshipStage, outcome: 'accepted' | 'declined' | 'neutral') => void;
+  recordArrest: (record: ArrestRecord) => void;
   setPosition: (x: number, z: number) => void;
   setHealth: (hp: number) => void;
   updateSettings: (partial: Partial<CitySettings>) => void;
@@ -24,7 +26,7 @@ const DEFAULT_SETTINGS: CitySettings = {
   quality: 'high',
   showTouchControls: false,
   autoDayNight: true,
-  timeOfDay: 14.5,
+  timeOfDay: 17.65,
   weather: 'sunny',
 };
 
@@ -37,8 +39,10 @@ const INITIAL_SAVE: SaveState = {
   selectedCharacterId: 'alex_street',
   completedMissionIds: [],
   collectedIds: [],
-  lastX: 0,
-  lastZ: 34,
+  relationships: {},
+  arrestHistory: [],
+  lastX: -12,
+  lastZ: 120,
   settings: DEFAULT_SETTINGS,
 };
 
@@ -96,6 +100,39 @@ export const useCityStore = create<CityStore>()(
         set({
           cash: s.cash + value,
           collectedIds: [...s.collectedIds, collectibleId],
+          hasSave: true,
+        });
+      },
+
+      recordSocial(npcId, delta, stage, outcome) {
+        const s = get();
+        const prev: RelationshipRecord = s.relationships?.[npcId] ?? {
+          npcId,
+          points: 0,
+          stage: 'Stranger',
+          conversations: 0,
+          lastOutcome: 'neutral',
+        };
+        const nextPts = Math.max(0, Math.min(100, prev.points + delta));
+        set({
+          relationships: {
+            ...(s.relationships ?? {}),
+            [npcId]: {
+              npcId,
+              points: nextPts,
+              stage,
+              conversations: prev.conversations + 1,
+              lastOutcome: outcome,
+            },
+          },
+          hasSave: true,
+        });
+      },
+
+      recordArrest(record) {
+        const s = get();
+        set({
+          arrestHistory: [record, ...(s.arrestHistory ?? [])].slice(0, 25),
           hasSave: true,
         });
       },

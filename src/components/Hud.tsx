@@ -13,6 +13,7 @@ interface HudProps {
   onOpenMissions: () => void;
   onEnterExit: () => void;
   onResetVehicle: () => void;
+  onRespawn: () => void;
   onVirtualInput: (state: Partial<VirtualInputState>) => void;
 }
 
@@ -25,6 +26,7 @@ export function Hud({
   onOpenMissions,
   onEnterExit,
   onResetVehicle,
+  onRespawn,
   onVirtualInput,
 }: HudProps) {
   const miniRef = useRef<HTMLCanvasElement>(null);
@@ -42,15 +44,42 @@ export function Hud({
     ctx.fillStyle = '#111827';
     ctx.fillRect(0, 0, size, size);
 
-    const { playerX, playerZ, heading, vehicles, collectibles, activeTarget, waypoint } = hud.minimap;
+    const { playerX, playerZ, heading, vehicles, police, collectibles, activeTarget, waypoint } = hud.minimap;
     const toMap = (wx: number, wz: number) => ({
       x: half + (wx - playerX) * scale,
       y: half + (wz - playerZ) * scale,
     });
 
+    // Clip to crisp circular radar!
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(half, half, half - 2, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Dark coastal terrain base
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, size, size);
+
+    // Beach sand & Ocean shoreline south of z = 148 / 202
+    const sandPt = toMap(0, 148);
+    if (sandPt.y < size) {
+      ctx.fillStyle = '#9c7e4e';
+      ctx.fillRect(0, sandPt.y, size, size - sandPt.y);
+    }
+    const seaPt = toMap(0, 202);
+    if (seaPt.y < size) {
+      ctx.fillStyle = '#0c4a6e';
+      ctx.fillRect(0, seaPt.y, size, size - seaPt.y);
+    }
+
+    // Central Park green patch
+    const parkTL = toMap(-33, -33);
+    ctx.fillStyle = '#1d5e3a';
+    ctx.fillRect(parkTL.x, parkTL.y, 66 * scale, 66 * scale);
+
     // Roads
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 8;
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 8.5;
     ROAD_COORDS.forEach((rc) => {
       const rx = half + (rc - playerX) * scale;
       const rz = half + (rc - playerZ) * scale;
@@ -68,7 +97,9 @@ export function Hud({
     CITY_POIS.forEach((p) => {
       const pt = toMap(p.x, p.z);
       ctx.fillStyle = p.color;
-      ctx.fillRect(pt.x - 3, pt.y - 3, 6, 6);
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2);
+      ctx.fill();
     });
 
     // Collectibles
@@ -84,31 +115,55 @@ export function Hud({
     vehicles.forEach((v) => {
       if (v.isCurrent) return;
       const pt = toMap(v.x, v.z);
-      ctx.fillStyle = v.isTraffic ? '#64748b' : '#38bdf8';
+      ctx.fillStyle = v.isTraffic ? '#94a3b8' : '#38bdf8';
       ctx.fillRect(pt.x - 2, pt.y - 2, 4, 4);
     });
 
-    // Custom GPS waypoint
+    // Police Patrols (flashing red/blue dots on minimap!)
+    const pFlash = Math.floor(performance.now() / 220) % 2 === 0;
+    police.forEach((p) => {
+      const pt = toMap(p.x, p.z);
+      ctx.fillStyle = p.chasing ? (pFlash ? '#ef4444' : '#38bdf8') : '#60a5fa';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, p.chasing ? 3.8 : 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // Custom GPS waypoint & route guide line
     if (waypoint) {
       const pt = toMap(waypoint.x, waypoint.z);
-      const wx = Math.max(8, Math.min(size - 8, pt.x));
-      const wy = Math.max(8, Math.min(size - 8, pt.y));
+      const dx = pt.x - half;
+      const dy = pt.y - half;
+      const dist = Math.hypot(dx, dy);
+      const maxR = half - 10;
+      const wx = dist > maxR ? half + (dx / dist) * maxR : pt.x;
+      const wy = dist > maxR ? half + (dy / dist) * maxR : pt.y;
+      ctx.strokeStyle = 'rgba(56,189,248,0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(half, half);
+      ctx.lineTo(wx, wy);
+      ctx.stroke();
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.arc(wx, wy, 5, 0, Math.PI * 2);
+      ctx.arc(wx, wy, 4.8, 0, Math.PI * 2);
       ctx.stroke();
     }
 
     // Mission beacon target
     if (activeTarget) {
       const pt = toMap(activeTarget.x, activeTarget.z);
-      const clampedX = Math.max(8, Math.min(size - 8, pt.x));
-      const clampedY = Math.max(8, Math.min(size - 8, pt.y));
+      const dx = pt.x - half;
+      const dy = pt.y - half;
+      const dist = Math.hypot(dx, dy);
+      const maxR = half - 10;
+      const clampedX = dist > maxR ? half + (dx / dist) * maxR : pt.x;
+      const clampedY = dist > maxR ? half + (dy / dist) * maxR : pt.y;
       ctx.strokeStyle = '#facc15';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.arc(clampedX, clampedY, 6, 0, Math.PI * 2);
+      ctx.arc(clampedX, clampedY, 5.5, 0, Math.PI * 2);
       ctx.stroke();
     }
 
@@ -117,14 +172,25 @@ export function Hud({
     ctx.translate(half, half);
     ctx.rotate(-heading);
     ctx.fillStyle = '#ffffff';
+    ctx.shadowColor = '#38bdf8';
+    ctx.shadowBlur = 6;
     ctx.beginPath();
-    ctx.moveTo(0, -7);
-    ctx.lineTo(5, 6);
+    ctx.moveTo(0, -8);
+    ctx.lineTo(5.5, 6.5);
     ctx.lineTo(0, 3);
-    ctx.lineTo(-5, 6);
+    ctx.lineTo(-5.5, 6.5);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
+
+    ctx.restore(); // end circular clip
+
+    // Crisp outer golden-tinted bezel ring
+    ctx.strokeStyle = 'rgba(255, 224, 178, 0.72)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(half, half, half - 2, 0, Math.PI * 2);
+    ctx.stroke();
   }, [hud.minimap]);
 
   return (
@@ -170,6 +236,18 @@ export function Hud({
             </div>
           )}
 
+          {/* Police Dispatch Status Banner */}
+          {hud.policeStatus && (
+            <div className="gta-glass w-fit rounded-xl border border-blue-400/50 px-3 py-1.5 text-[11px] font-bold text-blue-200">
+              🚓 {hud.policeStatus}
+              {hud.arrestProgress > 0.05 && (
+                <div className="mt-1 h-1.5 w-44 overflow-hidden rounded-full bg-slate-800">
+                  <div className="h-full bg-rose-500 transition-all" style={{ width: `${Math.round(hud.arrestProgress * 100)}%` }} />
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Toast Notification */}
           {hud.toast && (
             <div
@@ -182,22 +260,46 @@ export function Hud({
           )}
         </div>
 
-        {/* Right Top: Cash, Weather/Time, Buttons */}
-        <div className="flex flex-col items-end gap-2">
-          <div className="flex items-center gap-2">
-            <div className="gta-glass flex items-center gap-1.5 rounded-xl px-3 py-1.5">
+        {/* Right Top: Cinematic Clock, Cash, Health & Wanted Stars */}
+        <div className="flex flex-col items-end gap-1.5">
+          <div className="gta-glass flex flex-col items-end rounded-2xl border border-amber-200/30 px-4 py-2 text-right shadow-2xl">
+            <div className="flex items-center gap-2 text-slate-100">
+              {hud.weather === 'rain' ? <CloudRain className="h-4 w-4 text-sky-300" /> : <Sun className="h-4 w-4 text-amber-300" />}
+              <span className="font-display text-2xl font-bold leading-none tracking-wider tabular-nums">
+                {hud.timeLabel}
+              </span>
+            </div>
+            <div className="mt-1 flex items-center gap-1">
               <DollarSign className="h-4 w-4 text-emerald-400" />
-              <span className="font-display text-xl font-bold tracking-wide text-emerald-300 tabular-nums">
+              <span className="font-display text-xl font-bold leading-none tracking-wide text-emerald-300 tabular-nums">
                 {hud.cash.toLocaleString()}
               </span>
             </div>
-
-            <div className="gta-glass hidden items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-200 sm:flex">
-              {hud.weather === 'rain' ? <CloudRain className="h-3.5 w-3.5 text-sky-300" /> : <Sun className="h-3.5 w-3.5 text-amber-300" />}
-              <span className="tabular-nums">{hud.timeLabel}</span>
-              <span className="text-slate-500">•</span>
-              <span className="uppercase">{hud.weather}</span>
+            <div className="mt-1.5 flex items-center gap-2">
+              <span className="text-[10px] font-bold text-rose-300">♥ {hud.health}</span>
+              <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-800/90">
+                <div className="h-full bg-gradient-to-r from-rose-500 to-pink-400 transition-all" style={{ width: `${hud.health}%` }} />
+              </div>
             </div>
+            <div className="mt-1 flex gap-0.5 text-sm leading-none">
+              {[1, 2, 3, 4, 5].map((s) => (
+                <span
+                  key={s}
+                  className={
+                    s <= hud.wantedLevel
+                      ? 'animate-pulse text-amber-400 drop-shadow-[0_0_6px_rgba(251,191,36,0.9)]'
+                      : 'text-slate-600/70'
+                  }
+                >
+                  ★
+                </span>
+              ))}
+            </div>
+            {hud.evadeProgress > 0 && hud.wantedLevel > 0 && (
+              <div className="mt-1 h-1 w-24 overflow-hidden rounded-full bg-slate-800">
+                <div className="h-full bg-sky-400" style={{ width: `${Math.round(hud.evadeProgress * 100)}%` }} />
+              </div>
+            )}
           </div>
 
           <div className="pointer-events-auto flex items-center gap-1.5">
@@ -216,6 +318,23 @@ export function Hud({
           </div>
         </div>
       </div>
+
+      {/* BUSTED Screen Overlay (shown only if jail booking modal is not active) */}
+      {hud.busted && !hud.jail?.active && (
+        <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+          <div className="gta-glass max-w-sm rounded-2xl border-2 border-rose-500/80 p-8 text-center shadow-2xl">
+            <h2 className="font-display text-5xl font-bold tracking-widest text-rose-500">BUSTED</h2>
+            <p className="mt-2 text-sm text-slate-300">Police caught you! Fine deducted: <strong className="text-rose-300">$250</strong></p>
+            <button
+              type="button"
+              onClick={onRespawn}
+              className="gta-btn-accent mt-6 w-full rounded-xl py-3 font-display text-lg font-bold tracking-wider"
+            >
+              RESPAWN AT CENTRAL PARK
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Mission Success / Failure Banner */}
       {hud.missionBanner && (
@@ -242,23 +361,22 @@ export function Hud({
         )}
       </div>
 
-      {/* Bottom Row: Minimap + Health/Stamina | Speedometer + Gear */}
+      {/* Bottom Row: Circular Coastal Radar Minimap | Speedometer + Gear */}
       <div className="flex items-end justify-between gap-3">
-        {/* Minimap + Bars */}
-        <div className="flex flex-col gap-1.5">
-          <div className="gta-glass overflow-hidden rounded-xl border-2 border-slate-400/40 p-1">
-            <canvas ref={miniRef} width={136} height={136} className="h-28 w-28 rounded-lg sm:h-32 sm:w-32" />
-            <div className="mt-1 flex justify-between px-1 text-[10px] font-bold text-slate-300">
+        <div className="flex flex-col items-start gap-1.5">
+          <div className="relative h-32 w-32 rounded-full shadow-[0_8px_28px_rgba(0,0,0,0.65)] sm:h-36 sm:w-36">
+            <canvas ref={miniRef} width={152} height={152} className="h-full w-full rounded-full" />
+            <span className="absolute -top-1.5 left-1/2 -translate-x-1/2 rounded-full border border-amber-200/70 bg-slate-950/90 px-1.5 text-[10px] font-extrabold text-amber-200">
+              N
+            </span>
+          </div>
+          <div className="gta-glass flex w-36 flex-col gap-1 rounded-xl px-2.5 py-1.5 text-[10px] font-bold text-slate-200">
+            <div className="flex items-center justify-between gap-1">
               <span className="truncate">{hud.district}</span>
               <span className="text-amber-300">{hud.collectiblesFound}/{hud.collectiblesTotal}</span>
             </div>
-            <div className="mt-1 grid grid-cols-2 gap-1 px-1 pb-0.5">
-              <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
-                <div className="h-full bg-emerald-400 transition-all" style={{ width: `${hud.health}%` }} />
-              </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
-                <div className="h-full bg-sky-400 transition-all" style={{ width: `${hud.stamina}%` }} />
-              </div>
+            <div className="h-1 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className="h-full bg-sky-400 transition-all" style={{ width: `${hud.stamina}%` }} />
             </div>
           </div>
         </div>
@@ -275,9 +393,9 @@ export function Hud({
               <RotateCcw className="h-4 w-4" />
             </button>
             <div className="gta-glass flex min-w-[148px] flex-col rounded-2xl px-4 py-2.5 text-right">
-              <div className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-400">
-                <span>{hud.vehicleName}</span>
-                <span>{hud.cameraLabel} Cam (C)</span>
+              <div className="flex items-center justify-between gap-3 text-[10px] font-bold uppercase text-slate-400">
+                <span className="truncate">{hud.vehicleName}</span>
+                <span className="shrink-0 text-sky-300">{hud.cameraLabel} (C)</span>
               </div>
               <div className="mt-0.5 flex items-baseline justify-end gap-2">
                 <span className="font-display text-4xl font-bold leading-none text-white tabular-nums">
@@ -312,7 +430,7 @@ export function Hud({
           </div>
         ) : (
           <div className="gta-glass hidden rounded-xl px-3 py-1.5 text-[11px] font-semibold text-slate-300 sm:block">
-            WASD Move • Shift Sprint • Space Jump • E Enter Car • M Map
+            WASD Move • Shift Sprint • Space Jump • Drag 360° Cam • V Look Back • C View • L Lights • E Car/Heli
           </div>
         )}
       </div>

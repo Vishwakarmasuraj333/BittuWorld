@@ -65,6 +65,16 @@ body,
   -webkit-user-select: none;
 }
 
+@keyframes bittuSweep {
+  0% { transform: translateX(-120%) skewX(-22deg); }
+  55% { transform: translateX(460%) skewX(-22deg); }
+  100% { transform: translateX(460%) skewX(-22deg); }
+}
+
+.bittu-sweep {
+  animation: bittuSweep 4.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.01ms !important;

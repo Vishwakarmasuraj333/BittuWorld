@@ -10,6 +10,11 @@ class CityAudio {
   private engineGain: GainNode | null = null;
   private rainNode: AudioBufferSourceNode | null = null;
   private rainGain: GainNode | null = null;
+  private oceanNode: AudioBufferSourceNode | null = null;
+  private oceanGain: GainNode | null = null;
+  private sirenTimer: number | null = null;
+  private sirenActive = false;
+  private sirenStep = false;
   private muted = false;
   private sfxVol = 0.72;
 
@@ -47,10 +52,74 @@ class CityAudio {
     if (this.muted) {
       this.engineGain?.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
       this.rainGain?.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);
+      this.oceanGain?.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);
     }
   }
 
-  public updateEngine(active: boolean, speedRatio: number, isBike = false) {
+  /** Soft procedural coastal surf & breeze that gets richer near Sunset Beach */
+  public updateAmbience(active: boolean, beachProximity: number) {
+    if (!active || this.muted) {
+      if (this.oceanGain && this.ctx) {
+        this.oceanGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.35);
+      }
+      return;
+    }
+    const ctx = this.ensure();
+    if (!ctx || !this.sfxGain) return;
+    if (!this.oceanNode) {
+      const sr = ctx.sampleRate;
+      const buf = ctx.createBuffer(1, sr * 4, sr);
+      const data = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < data.length; i++) {
+        const t = i / sr;
+        const wave = 0.45 + 0.55 * Math.sin(t * Math.PI * 0.5);
+        const w = Math.random() * 2 - 1;
+        last = (last + 0.025 * w) / 1.025;
+        data[i] = last * 3.0 * wave;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 520;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      src.connect(f);
+      f.connect(g);
+      g.connect(this.sfxGain);
+      src.start();
+      this.oceanNode = src;
+      this.oceanGain = g;
+    }
+    const target = 0.035 + Math.max(0, Math.min(1, beachProximity)) * 0.14;
+    this.oceanGain?.gain.setTargetAtTime(target, ctx.currentTime, 0.4);
+  }
+
+  public setSiren(active: boolean) {
+    if (active === this.sirenActive) return;
+    this.sirenActive = active;
+    if (!active && this.sirenTimer !== null) {
+      window.clearInterval(this.sirenTimer);
+      this.sirenTimer = null;
+      return;
+    }
+    if (active && this.sirenTimer === null) {
+      this.sirenTimer = window.setInterval(() => {
+        if (!this.sirenActive || this.muted) return;
+        this.sirenStep = !this.sirenStep;
+        this.tone(this.sirenStep ? 680 : 920, this.sirenStep ? 860 : 660, 0.36, 'triangle', 0.14);
+      }, 420);
+    }
+  }
+
+  public playBusted() {
+    this.tone(330, 220, 0.35, 'sawtooth', 0.25);
+    this.tone(220, 140, 0.45, 'sawtooth', 0.25, 0.2);
+  }
+
+  public updateEngine(active: boolean, speedRatio: number, isBike = false, profile: 'supercar' | 'luxury' | 'suv' | 'bike' | 'default' = 'default') {
     if (!active || this.muted) {
       if (this.engineGain && this.ctx) {
         this.engineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
@@ -76,12 +145,12 @@ class CityAudio {
       this.engineGain = g;
     }
     const t = ctx.currentTime;
-    const base = isBike ? 92 : 52;
-    const span = isBike ? 210 : 135;
+    const base = isBike || profile === 'bike' ? 96 : profile === 'supercar' ? 66 : profile === 'suv' ? 42 : profile === 'luxury' ? 48 : 52;
+    const span = isBike || profile === 'bike' ? 230 : profile === 'supercar' ? 190 : profile === 'suv' ? 105 : 135;
     const freq = base + Math.min(1, Math.max(0, speedRatio)) * span;
-    this.engineOsc.type = isBike ? 'triangle' : 'sawtooth';
+    this.engineOsc.type = isBike || profile === 'bike' ? 'triangle' : profile === 'luxury' ? 'sine' : 'sawtooth';
     this.engineOsc.frequency.setTargetAtTime(freq, t, 0.06);
-    this.engineGain?.gain.setTargetAtTime((isBike ? 0.16 : 0.14) + speedRatio * 0.12, t, 0.08);
+    this.engineGain?.gain.setTargetAtTime((profile === 'luxury' ? 0.12 : isBike ? 0.16 : 0.14) + speedRatio * 0.12, t, 0.08);
   }
 
   public playThunder() {

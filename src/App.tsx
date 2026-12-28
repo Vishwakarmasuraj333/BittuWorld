@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { CityEngine } from '@/game/engine/CityEngine';
 import { useCityStore } from '@/store/useCityStore';
-import { LiveHudSnapshot, MissionDef } from '@/types/world';
+import { LiveHudSnapshot, MissionDef, FemaleNpcProfile } from '@/types/world';
 import { COLLECTIBLE_SPOTS, MISSIONS } from '@/data/catalog';
-import { MainMenu } from '@/components/MainMenu';
+import { MainMenu, GameStartMode } from '@/components/MainMenu';
+import { CinematicIntro } from '@/components/CinematicIntro';
+import { BittuLogo } from '@/components/BittuLogo';
 import { Hud } from '@/components/Hud';
 import { GarageModal } from '@/components/GarageModal';
 import { MissionsModal } from '@/components/MissionsModal';
@@ -11,6 +13,8 @@ import { CharactersModal } from '@/components/CharactersModal';
 import { MapModal } from '@/components/MapModal';
 import { PauseModal } from '@/components/PauseModal';
 import { SettingsModal } from '@/components/SettingsModal';
+import { SocialModal } from '@/components/SocialModal';
+import { JailModal } from '@/components/JailModal';
 
 const INITIAL_HUD: LiveHudSnapshot = {
   mode: 'menu',
@@ -26,9 +30,16 @@ const INITIAL_HUD: LiveHudSnapshot = {
   vehicleFuel: 100,
   cameraLabel: 'Chase',
   promptText: null,
-  district: 'Central Park',
+  district: 'Sunset Boulevard',
   weather: 'sunny',
-  timeLabel: '14:30',
+  timeLabel: '17:39',
+  wantedLevel: 0,
+  evadeProgress: 0,
+  policeAlert: false,
+  policeStatus: null,
+  arrestProgress: 0,
+  busted: false,
+  jail: null,
   gpsLabel: null,
   gpsDistanceM: null,
   gpsAngleDeg: null,
@@ -38,11 +49,12 @@ const INITIAL_HUD: LiveHudSnapshot = {
   collectiblesTotal: COLLECTIBLE_SPOTS.length,
   toast: null,
   minimap: {
-    playerX: 0,
-    playerZ: 34,
-    heading: 0,
+    playerX: -24,
+    playerZ: 121.8,
+    heading: -1.5,
     inVehicle: false,
     vehicles: [],
+    police: [],
     npcs: [],
     collectibles: [],
     activeTarget: null,
@@ -55,14 +67,61 @@ export default function App() {
   const engineRef = useRef<CityEngine | null>(null);
   const store = useCityStore();
 
+  const modeRef = useRef(INITIAL_HUD.mode);
+  const socialNpcRef = useRef<FemaleNpcProfile | null>(null);
   const [hud, setHud] = useState<LiveHudSnapshot>(INITIAL_HUD);
   const [modal, setModal] = useState<null | 'garage' | 'missions' | 'characters' | 'map' | 'settings'>(null);
+  const [socialNpc, setSocialNpc] = useState<FemaleNpcProfile | null>(null);
+  const [bootPct, setBootPct] = useState(0);
+  const [showIntro, setShowIntro] = useState(() => {
+    try {
+      return !sessionStorage.getItem('bittu-intro-seen');
+    } catch {
+      return false;
+    }
+  });
+  const finishIntro = () => {
+    try {
+      sessionStorage.setItem('bittu-intro-seen', '1');
+    } catch {
+      /* ignore */
+    }
+    setShowIntro(false);
+  };
+  const tips = [
+    'Drag anywhere to orbit 360° smoothly • Hold V to look behind you.',
+    'Press C to switch between Chase, Wide, Hood, Cockpit & Orbit cameras.',
+    'Visit Sunset Beach Helipad to fly the Sky Chopper (Space/Ctrl).',
+    'Walk up to adult NPCs on Sunset Boulevard or the Beach Club and press E to chat.',
+    'Customize metallic, glossy, or matte paint in the 23-vehicle Showroom.',
+  ];
+  const tipText = tips[Math.floor((bootPct / 34) % tips.length)];
+
+  useEffect(() => {
+    socialNpcRef.current = socialNpc;
+  }, [socialNpc]);
+
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      setBootPct((p) => {
+        if (p >= 100) {
+          window.clearInterval(t);
+          return 100;
+        }
+        return Math.min(100, p + 50);
+      });
+    }, 110);
+    return () => window.clearInterval(t);
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const engine = new CityEngine(el, {
-      onHud: setHud,
+      onHud: (snap) => {
+        modeRef.current = snap.mode;
+        setHud(snap);
+      },
       onCashGain: (amt) => useCityStore.getState().addCash(amt),
       onCollect: (id, val) => useCityStore.getState().collectItem(id, val),
       onMissionComplete: (id, reward) => useCityStore.getState().completeMission(id, reward),
@@ -70,16 +129,18 @@ export default function App() {
       onHealthChange: (hp) => useCityStore.getState().setHealth(hp),
       onOpenMap: () => setModal((m) => (m === 'map' ? null : 'map')),
       onOpenGarage: () => setModal('garage'),
+      onOpenSocial: (npc) => setSocialNpc(npc),
+      onArrest: (rec) => useCityStore.getState().recordArrest(rec),
       onTogglePause: () => {
+        if (socialNpcRef.current) {
+          setSocialNpc(null);
+          engineRef.current?.setSocialActive(null);
+          return;
+        }
         setModal((m) => {
           if (m) return null;
-          const eng = engineRef.current;
-          if (!eng) return null;
-          setHud((prev) => {
-            if (prev.mode === 'playing') eng.setMode('paused');
-            else if (prev.mode === 'paused') eng.setMode('playing');
-            return prev;
-          });
+          if (modeRef.current === 'playing') engineRef.current?.setMode('paused');
+          else if (modeRef.current === 'paused') engineRef.current?.setMode('playing');
           return null;
         });
       },
@@ -90,8 +151,8 @@ export default function App() {
       health: st.health,
       characterId: st.selectedCharacterId,
       collectedIds: st.collectedIds,
-      x: st.hasSave ? st.lastX : 0,
-      z: st.hasSave ? st.lastZ : 34,
+      x: st.hasSave ? st.lastX : -24,
+      z: st.hasSave ? st.lastZ : 121.8,
       settings: st.settings,
     });
     engineRef.current = engine;
@@ -122,24 +183,63 @@ export default function App() {
     engineRef.current?.setMode('playing');
   };
 
+  const handleSelectMode = (mode: GameStartMode) => {
+    setModal(null);
+    if (mode === 'social') {
+      engineRef.current?.teleportTo(0, 146, Math.PI, 'Beach Club & Social District');
+    } else if (mode === 'police') {
+      engineRef.current?.teleportTo(-88, -76, Math.PI, 'Metro Police Station HQ');
+    } else {
+      engineRef.current?.respawnPlayer();
+    }
+    engineRef.current?.setMode('playing');
+  };
+
+  const toggleMute = () => {
+    const next = { ...store.settings, muted: !store.settings.muted };
+    useCityStore.getState().updateSettings({ muted: next.muted });
+    engineRef.current?.applySettings(next);
+  };
+
   return (
     <div className="touch-surface relative h-full w-full overflow-hidden bg-slate-950">
       {/* Live Fullscreen 3D Open World */}
       <div ref={containerRef} className="fixed inset-0 h-full w-full" />
 
-      {hud.mode === 'menu' && !modal && (
+      {bootPct < 100 && (
+        <div className="fixed inset-0 z-[75] flex flex-col items-center justify-center bg-gradient-to-b from-[#071426] via-[#0B1730] to-[#040a16] px-6 text-white">
+          <BittuLogo showTagline />
+          <p className="mt-5 text-[11px] font-bold uppercase tracking-[0.25em] text-[#48D8FF]">
+            Loading World Systems • {bootPct}%
+          </p>
+          <div className="mt-2.5 h-1.5 w-72 overflow-hidden rounded-full bg-slate-800">
+            <div className="h-full bg-gradient-to-r from-[#287BFF] via-[#48D8FF] to-[#00C875] transition-all duration-150" style={{ width: `${bootPct}%` }} />
+          </div>
+          <p className="mt-4 max-w-sm text-center text-xs text-[#A9B8CC]">{tipText}</p>
+        </div>
+      )}
+
+      {bootPct >= 100 && showIntro && hud.mode === 'menu' && (
+        <CinematicIntro onDone={finishIntro} />
+      )}
+
+      {hud.mode === 'menu' && !modal && !showIntro && (
         <MainMenu
           hasSave={store.hasSave}
           cash={store.cash}
           completedCount={store.completedMissionIds.length}
           totalMissions={MISSIONS.length}
+          muted={store.settings.muted}
+          quality={store.settings.quality}
           onStart={startNewGame}
           onContinue={continueGame}
+          onSelectMode={handleSelectMode}
           onGarage={() => setModal('garage')}
           onMissions={() => setModal('missions')}
           onMap={() => setModal('map')}
           onCharacters={() => setModal('characters')}
           onSettings={() => setModal('settings')}
+          onToggleMute={toggleMute}
         />
       )}
 
@@ -153,6 +253,7 @@ export default function App() {
           onOpenMissions={() => setModal('missions')}
           onEnterExit={() => engineRef.current?.toggleEnterExit()}
           onResetVehicle={() => engineRef.current?.resetVehicle()}
+          onRespawn={() => engineRef.current?.respawnPlayer()}
           onVirtualInput={(inp) => engineRef.current?.setVirtualInput(inp)}
         />
       )}
@@ -178,8 +279,8 @@ export default function App() {
       {modal === 'garage' && (
         <GarageModal
           onClose={() => setModal(null)}
-          onSpawn={(id) => {
-            engineRef.current?.spawnVehicleNearPlayer(id);
+          onSpawn={(id, custom) => {
+            engineRef.current?.spawnVehicleNearPlayer(id, custom);
             engineRef.current?.setMode('playing');
           }}
         />
@@ -210,6 +311,22 @@ export default function App() {
         <SettingsModal
           onClose={() => setModal(null)}
           onApply={(next) => engineRef.current?.applySettings(next)}
+        />
+      )}
+      {socialNpc && (
+        <SocialModal
+          npc={socialNpc}
+          onClose={() => {
+            setSocialNpc(null);
+            engineRef.current?.setSocialActive(null);
+          }}
+        />
+      )}
+      {hud.jail && hud.jail.active && (
+        <JailModal
+          jail={hud.jail}
+          arrestCount={store.arrestHistory?.length ?? 0}
+          onReleaseNow={() => engineRef.current?.releaseFromJail(hud.jail!.remainingSec > 0)}
         />
       )}
     </div>

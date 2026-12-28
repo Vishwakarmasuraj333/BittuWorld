@@ -27,6 +27,76 @@ export type MissionKind =
   | 'parking'
   | 'collect';
 
+export type RelationshipStage =
+  | 'Stranger'
+  | 'Acquaintance'
+  | 'Friend'
+  | 'Close Friend'
+  | 'Romantic Interest';
+
+export type OutfitStyle =
+  | 'summer_dress'
+  | 'party_dress'
+  | 'beachwear'
+  | 'evening_dress'
+  | 'skirt_top'
+  | 'denim_casual';
+
+export type PersonalityType =
+  | 'Warm'
+  | 'Playful'
+  | 'Stylish'
+  | 'Chill'
+  | 'Creative'
+  | 'Adventurous';
+
+export interface FemaleNpcProfile {
+  id: string;
+  name: string;
+  age: number; // Always 21+
+  role: string;
+  personality: PersonalityType;
+  outfit: OutfitStyle;
+  outfitLabel: string;
+  skinColor: string;
+  hairColor: string;
+  hairStyle: 'ponytail' | 'long' | 'bob';
+  topColor: string;
+  bottomColor: string;
+  shoeColor: string;
+  homeX: number;
+  homeZ: number;
+  activity: 'walk' | 'dance' | 'idle' | 'sit';
+  greeting: string;
+  bio: string;
+}
+
+export interface RelationshipRecord {
+  npcId: string;
+  points: number;
+  stage: RelationshipStage;
+  conversations: number;
+  lastOutcome: 'accepted' | 'declined' | 'neutral';
+}
+
+export interface ArrestRecord {
+  id: string;
+  crime: string;
+  wantedLevel: number;
+  fine: number;
+  sentenceSec: number;
+  at: string;
+}
+
+export interface JailState {
+  active: boolean;
+  crime: string;
+  wantedLevel: number;
+  fine: number;
+  remainingSec: number;
+  totalSec: number;
+}
+
 export interface VehicleSpec {
   id: string;
   name: string;
@@ -53,6 +123,9 @@ export interface CharacterSpec {
   shirtColor: string;
   pantsColor: string;
   shoeColor: string;
+  variant?: 'default' | 'female' | 'police';
+  outfit?: OutfitStyle;
+  hairStyle?: 'ponytail' | 'long' | 'bob';
 }
 
 export interface Vec2 {
@@ -77,7 +150,7 @@ export interface PoiDef {
   x: number;
   z: number;
   color: string;
-  icon: 'garage' | 'petrol' | 'park' | 'beach' | 'shop' | 'cafe';
+  icon: 'garage' | 'petrol' | 'park' | 'beach' | 'shop' | 'cafe' | 'police' | 'club';
 }
 
 export interface CitySettings {
@@ -89,6 +162,7 @@ export interface CitySettings {
   autoDayNight: boolean;
   timeOfDay: number; // 0..24
   weather: WeatherType;
+  reducedMotion?: boolean;
 }
 
 export interface MinimapSnapshot {
@@ -97,6 +171,7 @@ export interface MinimapSnapshot {
   heading: number;
   inVehicle: boolean;
   vehicles: Array<{ x: number; z: number; isTraffic: boolean; isCurrent: boolean }>;
+  police: Array<{ x: number; z: number; chasing: boolean }>;
   npcs: Array<{ x: number; z: number }>;
   collectibles: Array<{ x: number; z: number }>;
   activeTarget: Vec2 | null;
@@ -120,6 +195,13 @@ export interface LiveHudSnapshot {
   district: string;
   weather: WeatherType;
   timeLabel: string;
+  wantedLevel: number; // 0..5
+  evadeProgress: number; // 0..1 when out of sight
+  policeAlert: boolean;
+  policeStatus: string | null;
+  arrestProgress: number; // 0..1 while officer approaches
+  busted: boolean;
+  jail: JailState | null;
   gpsLabel: string | null;
   gpsDistanceM: number | null;
   gpsAngleDeg: number | null;
@@ -148,6 +230,8 @@ export interface SaveState {
   selectedCharacterId: string;
   completedMissionIds: string[];
   collectedIds: string[];
+  relationships: Record<string, RelationshipRecord>;
+  arrestHistory: ArrestRecord[];
   lastX: number;
   lastZ: number;
   settings: CitySettings;
