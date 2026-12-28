@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bittu-world-v12';
+const CACHE_NAME = 'bittu-world-v13';
 const CORE_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
