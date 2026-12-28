@@ -246,6 +246,38 @@ export const VEHICLES: VehicleSpec[] = [
     height: 1.86,
     description: 'Classic open-roof 4x4 off-road Jeep with steel roll-cage, 7-slot grille & rear spare tire.',
   },
+  {
+    id: 'city_auto',
+    name: 'City Auto 3W',
+    category: 'auto',
+    price: 0,
+    color: '#16a34a',
+    accentColor: '#facc15',
+    maxSpeed: 28,
+    accel: 22,
+    handling: 3.45,
+    braking: 28,
+    length: 2.85,
+    width: 1.48,
+    height: 1.78,
+    description: 'Iconic green & yellow 3-wheel open-sided city auto rickshaw — nimble in tight streets!',
+  },
+  {
+    id: 'city_cycle',
+    name: 'Road Cycle',
+    category: 'cycle',
+    price: 0,
+    color: '#ef4444',
+    accentColor: '#e2e8f0',
+    maxSpeed: 18,
+    accel: 14,
+    handling: 3.8,
+    braking: 24,
+    length: 1.82,
+    width: 0.62,
+    height: 1.12,
+    description: 'Lightweight diamond-frame city bicycle with thin spoked wheels & smooth coastal cruise.',
+  },
   // V6 Original Luxury Supercar, Executive Sedan, SUV & Superbike Roster
   {
     id: 'veloce_f8',
@@ -654,5 +686,5 @@ export function getCharacterById(id: string): CharacterSpec {
 }
 
 export function isBikeCategory(cat: VehicleSpec['category']): boolean {
-  return ['sport_bike', 'race_bike', 'street_bike', 'dirt_bike', 'scooter'].includes(cat);
+  return ['sport_bike', 'race_bike', 'street_bike', 'dirt_bike', 'scooter', 'cycle'].includes(cat);
 }

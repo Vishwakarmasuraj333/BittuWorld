@@ -34,7 +34,7 @@ const INITIAL_SAVE: SaveState = {
   hasSave: false,
   cash: 2500,
   health: 100,
-  ownedVehicleIds: ['apex_gt', 'civic_s', 'metro_bus', 'trail_jeep'],
+  ownedVehicleIds: ['apex_gt', 'civic_s', 'metro_bus', 'trail_jeep', 'city_auto', 'city_cycle'],
   selectedVehicleId: 'apex_gt',
   selectedCharacterId: 'alex_street',
   completedMissionIds: [],

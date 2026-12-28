@@ -85,6 +85,8 @@ interface DrivableVehicle {
 
 interface TrafficActor {
   mesh: THREE.Object3D;
+  rig?: VehicleRig;
+  spec: VehicleSpec;
   axis: 'x' | 'z';
   dir: 1 | -1;
   laneCoord: number;
@@ -92,6 +94,18 @@ interface TrafficActor {
   speed: number;
   halfLen: number;
   halfWid: number;
+}
+
+interface EjectedDriver {
+  rig: PlayerRig;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  vy: number;
+  heading: number;
+  life: number;
 }
 
 interface NpcActor {
@@ -212,6 +226,8 @@ export class CityEngine {
   private activeVehicle: DrivableVehicle | null = null;
   private traffic: TrafficActor[] = [];
   private npcs: NpcActor[] = [];
+  private cyclists: Array<{ group: THREE.Group; rider: PlayerRig; wheels: THREE.Object3D[]; pos: number; laneZ: number; dir: 1 | -1; speed: number }> = [];
+  private ejectedDrivers: EjectedDriver[] = [];
   private seatedNpcs: PlayerRig[] = [];
   private femaleNpcs: Array<{ profile: FemaleNpcProfile; rig: PlayerRig; x: number; z: number; baseHeading: number; walkOffset: number }> = [];
   private policeOfficers: Array<{ rig: PlayerRig; x: number; z: number; baseX: number; baseZ: number; phase: number; isFemale: boolean }> = [];
@@ -646,6 +662,8 @@ export class CityEngine {
 
   private mountRiderOnVehicle(v: DrivableVehicle) {
     const isBike = isBikeCategory(v.spec.category);
+    const isCycle = v.spec.category === 'cycle';
+    const isAuto = v.spec.category === 'auto';
     const isScooter = v.spec.category === 'scooter';
     const isBus = v.spec.category === 'bus';
     const isJeep = v.spec.category === 'jeep';
@@ -655,9 +673,13 @@ export class CityEngine {
     v.rig.group.add(this.playerRig.root);
     this.playerRig.root.visible = true;
     if (isBike) {
-      this.playerRig.root.position.set(0, isScooter ? 0.50 : 0.62, isScooter ? 0.28 : 0.32);
+      this.playerRig.root.position.set(0, isCycle ? 0.64 : isScooter ? 0.50 : 0.62, isCycle ? 0.22 : isScooter ? 0.28 : 0.32);
       this.playerRig.root.rotation.set(0, 0, 0);
-      this.playerRig.root.scale.setScalar(0.92);
+      this.playerRig.root.scale.setScalar(isCycle ? 0.88 : 0.92);
+    } else if (isAuto) {
+      this.playerRig.root.position.set(0, 0.42, -0.04);
+      this.playerRig.root.rotation.set(0, 0, 0);
+      this.playerRig.root.scale.setScalar(0.82);
     } else if (isBus) {
       this.playerRig.root.position.set(-0.68, 0.72, -3.72);
       this.playerRig.root.rotation.set(0, 0, 0);
@@ -770,6 +792,13 @@ export class CityEngine {
     if (nearestCar) {
       this.lastEnterExitMs = now;
       this.enterVehicle(nearestCar);
+      return;
+    }
+    // Let player also hijack ANY moving/stopped AI traffic car or bus — opens door & ejects NPC driver!
+    const nearTrafficIdx = this.findNearestTrafficIdx(7.4);
+    if (nearTrafficIdx >= 0) {
+      this.lastEnterExitMs = now;
+      this.hijackTrafficVehicle(nearTrafficIdx);
       return;
     }
     const nearestNpc = this.findNearestFemaleNpc(4.8);
@@ -919,7 +948,7 @@ export class CityEngine {
 
   private showToast(text: string, color = '#facc15') {
     this.toast = { id: this.toastSeq++, text, color };
-    this.toastTimer = 2.8;
+    this.toastTimer = 1.9;
   }
 
   private updateBeacon() {
@@ -1340,15 +1369,67 @@ export class CityEngine {
   }
 
   private buildOverpassBridge(x: number, z: number) {
-    const mat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.72 });
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(12, 1.5, 28), mat);
-    deck.position.set(x, 8.2, z);
+    // Grand Elevated Cable-Stayed Coastal Highway Bridge stretching cleanly across the skyline!
+    const concMat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.72 });
+    const deckMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.8 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.78, roughness: 0.28 });
+    const railMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.45 });
+    const cableMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.7, roughness: 0.35 });
+
+    const spanLen = 220;
+    const deckY = 11.2;
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 1.4, 15.5), deckMat);
+    deck.position.set(x, deckY, z);
     deck.castShadow = true;
+    deck.receiveShadow = true;
     this.scene.add(deck);
-    [-11, 11].forEach((oz) => {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(3.2, 8.2, 2.6), mat);
-      pillar.position.set(x, 4.1, z + oz);
-      this.scene.add(pillar);
+
+    // Yellow highway divider & guardrails
+    const stripe = new THREE.Mesh(
+      new THREE.BoxGeometry(spanLen - 4, 0.08, 0.35),
+      new THREE.MeshBasicMaterial({ color: '#facc15' })
+    );
+    stripe.position.set(x, deckY + 0.74, z);
+    this.scene.add(stripe);
+    [-7.5, 7.5].forEach((rz) => {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 0.9, 0.36), railMat);
+      rail.position.set(x, deckY + 1.15, z + rz);
+      this.scene.add(rail);
+    });
+
+    // Concrete piers + sloped approach ramps
+    [-90, -52, 0, 52, 90].forEach((ox) => {
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(3.4, deckY, 12.2), concMat);
+      pier.position.set(x + ox, deckY / 2, z);
+      pier.castShadow = true;
+      this.scene.add(pier);
+    });
+
+    // Twin iconic cable-stayed steel pylon towers + diagonal tension cables + aviation beacons!
+    [-52, 52].forEach((tx) => {
+      [-7.2, 7.2].forEach((tz) => {
+        const tower = new THREE.Mesh(new THREE.BoxGeometry(2.2, 34, 1.8), steelMat);
+        tower.position.set(x + tx, 17, z + tz);
+        tower.castShadow = true;
+        const beacon = new THREE.Mesh(
+          new THREE.SphereGeometry(0.45, 8, 6),
+          new THREE.MeshBasicMaterial({ color: '#ef4444' })
+        );
+        beacon.position.set(x + tx, 34.4, z + tz);
+        this.scene.add(tower, beacon);
+
+        // Diagonal stay cables
+        [-28, -18, 18, 28].forEach((dx) => {
+          const cableLen = Math.hypot(dx, 20);
+          const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, cableLen, 6), cableMat);
+          cable.position.set(x + tx + dx / 2, deckY + 10.5, z + tz);
+          cable.rotation.z = Math.atan2(dx, 20);
+          this.scene.add(cable);
+        });
+      });
+      const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(2.0, 2.2, 16.0), steelMat);
+      crossBeam.position.set(x + tx, 27.5, z);
+      this.scene.add(crossBeam);
     });
   }
 
@@ -1832,10 +1913,38 @@ export class CityEngine {
       { id: 'viper_rr', x: -82, z: -26, h: 0 },
       { id: 'dune_4x4', x: 16, z: 164, h: 0 },
       { id: 'titan_hauler', x: 44, z: 108, h: 0 },
-      // New real drivable City Bus & Open-Top 4x4 Jeep parked visibly along Sunset Boulevard!
+      // New real drivable City Bus, Open-Top 4x4 Jeep, Green/Yellow Auto Rickshaw & Road Bicycle!
       { id: 'metro_bus', x: -34, z: 126.5, h: -Math.PI / 2 },
       { id: 'trail_jeep', x: -4, z: 126.5, h: -Math.PI / 2 },
+      { id: 'city_auto', x: -24, z: 126.5, h: -Math.PI / 2 },
+      { id: 'city_cycle', x: -11, z: 126.5, h: -Math.PI / 2 },
     ];
+    // Live AI cyclists pedaling smoothly along Sunset Boulevard!
+    const cycleSpec = getVehicleById('city_cycle');
+    const cycleColors = ['#ef4444', '#0ea5e9', '#10b981'];
+    const riderShirts = ['#f59e0b', '#ec4899', '#3b82f6'];
+    [-65, 24, 92].forEach((sx, idx) => {
+      const cRig = buildVehicleModel({ ...cycleSpec, color: cycleColors[idx] }, false);
+      const rider = buildCharacterModel({
+        id: `cyc_${idx}`,
+        name: 'Cyclist',
+        shirtColor: riderShirts[idx],
+        pantsColor: '#1e293b',
+        skinColor: '#d9a77e',
+        hairColor: '#1e1b18',
+        shoeColor: '#f8fafc',
+        role: 'Cyclist',
+      }, true);
+      rider.root.position.set(0, 0.64, 0.22);
+      rider.root.scale.setScalar(0.88);
+      cRig.group.add(rider.root);
+      const dir: 1 | -1 = idx % 2 === 0 ? 1 : -1;
+      const laneZ = dir > 0 ? 139.2 : 124.2;
+      cRig.group.position.set(sx, 0, laneZ);
+      cRig.group.rotation.y = dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+      this.scene.add(cRig.group);
+      this.cyclists.push({ group: cRig.group, rider, wheels: cRig.wheels, pos: sx, laneZ, dir, speed: 6.2 + idx * 0.9 });
+    });
     spawns.forEach((sp, i) => {
       const spec = getVehicleById(sp.id);
       const rig = buildVehicleModel(spec, false);
@@ -1883,10 +1992,11 @@ export class CityEngine {
         for (const dir of [1, -1] as const) {
           const isBus = (i + (dir > 0 ? 1 : 0)) % 4 === 0;
           const color = trafficPalette[Math.floor(Math.random() * trafficPalette.length)];
-          const spec = VEHICLES[Math.floor(Math.random() * VEHICLES.length)];
-          const mesh = isBus
-            ? buildCityBusModel(color)
-            : buildVehicleModel({ ...spec, color }, true).group;
+          const busSpec = getVehicleById('metro_bus');
+          const baseSpec = VEHICLES[Math.floor(Math.random() * VEHICLES.length)];
+          const spec = isBus ? { ...busSpec, color } : { ...baseSpec, color };
+          const rig = buildVehicleModel(spec, false);
+          const mesh = rig.group;
           const laneOffset = dir * 4.1;
           const startPos = (Math.random() - 0.5) * 280;
           if (axis === 'x') {
@@ -1899,13 +2009,15 @@ export class CityEngine {
           this.scene.add(mesh);
           this.traffic.push({
             mesh,
+            rig,
+            spec,
             axis,
             dir,
             laneCoord: coord,
             pos: startPos,
             speed: isBus ? 9 : 11 + Math.random() * 6,
-            halfLen: isBus ? 4.1 : spec.length / 2,
-            halfWid: isBus ? 1.25 : spec.width / 2,
+            halfLen: spec.length / 2,
+            halfWid: spec.width / 2,
           });
         }
       });
@@ -2043,6 +2155,80 @@ export class CityEngine {
     this.toggleEnterExit();
   }
 
+  private findNearestTrafficIdx(maxDist: number): number {
+    let bestIdx = -1;
+    let bestDist = maxDist;
+    for (let i = 0; i < this.traffic.length; i++) {
+      const t = this.traffic[i];
+      const d = Math.hypot(t.mesh.position.x - this.playerX, t.mesh.position.z - this.playerZ);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  /** Ejects the NPC driver out the swinging car door, tumbles briefly, runs away, & puts player at the wheel! */
+  private hijackTrafficVehicle(idx: number) {
+    const t = this.traffic[idx];
+    if (!t || !t.rig) return;
+    this.traffic.splice(idx, 1);
+
+    const vx = t.mesh.position.x;
+    const vz = t.mesh.position.z;
+    const vh = t.mesh.rotation.y;
+
+    // Spawn ejected NPC driver stumbling out the driver-side door!
+    const driverColors = ['#f59e0b', '#3b82f6', '#ef4444', '#10b981', '#a855f7'];
+    const driverRig = buildCharacterModel({
+      id: `drv_${Date.now()}`,
+      name: 'Driver',
+      shirtColor: driverColors[Math.floor(Math.random() * driverColors.length)],
+      pantsColor: '#1e293b',
+      skinColor: '#d9a77e',
+      hairColor: '#1e1b18',
+      shoeColor: '#1e293b',
+      role: 'Civilian',
+    }, true);
+    const outX = vx + Math.cos(vh) * (t.spec.width * 0.72 + 1.0);
+    const outZ = vz - Math.sin(vh) * (t.spec.width * 0.72 + 1.0);
+    driverRig.root.position.set(outX, 0.35, outZ);
+    driverRig.root.rotation.y = vh + Math.PI / 2;
+    this.scene.add(driverRig.root);
+    this.ejectedDrivers.push({
+      rig: driverRig,
+      x: outX,
+      y: 0.35,
+      z: outZ,
+      vx: Math.cos(vh) * 4.8,
+      vz: -Math.sin(vh) * 4.8,
+      vy: 3.4,
+      heading: vh + Math.PI / 2,
+      life: 4.5,
+    });
+
+    const dv: DrivableVehicle = {
+      id: `hijacked_${Date.now()}`,
+      spec: t.spec,
+      rig: t.rig,
+      x: vx,
+      z: vz,
+      heading: vh,
+      speed: 0,
+      steerAngle: 0,
+      health: 100,
+      fuel: 100,
+      tiltZ: 0,
+      pitchX: 0,
+      drifting: false,
+    };
+    this.vehicles.push(dv);
+    this.enterVehicle(dv);
+    this.doorAnimTimer = 0.75; // wider visible door swing open -> close!
+    this.raiseWanted('Vehicle Theft');
+  }
+
   private findNearestVehicle(maxDist: number): DrivableVehicle | null {
     let best: DrivableVehicle | null = null;
     let bestD = maxDist;
@@ -2059,7 +2245,7 @@ export class CityEngine {
   private enterVehicle(v: DrivableVehicle) {
     this.activeVehicle = v;
     this.doorAnimVehicle = v;
-    this.doorAnimTimer = 0.55;
+    this.doorAnimTimer = 0.72;
     this.entryClipKind = 'enter';
     this.entryClipTimer = 0.45;
     this.mountRiderOnVehicle(v);
@@ -2076,8 +2262,9 @@ export class CityEngine {
     const v = this.activeVehicle;
     if (!v) return;
     v.speed *= 0.25;
+    // Realistic step-out door animation on exit: door swings open wide while player steps beside the door & closes behind!
     this.doorAnimVehicle = v;
-    this.doorAnimTimer = 0.6;
+    this.doorAnimTimer = 0.75;
     this.entryClipKind = 'exit';
     this.entryClipTimer = 0.45;
     const marker = v.rig.group.getObjectByName('parkMarker');
@@ -2395,10 +2582,48 @@ export class CityEngine {
     cityAudio.updateAmbience(this.mode === 'playing', beachProx);
 
     // Hinged driver door swing animation
+    // Animate swinging vehicle door (open smoothly -> close smoothly!)
     if (this.doorAnimTimer > 0 && this.doorAnimVehicle?.rig.doorPivot) {
       this.doorAnimTimer = Math.max(0, this.doorAnimTimer - dt);
-      const swing = Math.sin((this.doorAnimTimer / 0.55) * Math.PI) * 1.15;
+      const swing = Math.sin((this.doorAnimTimer / 0.75) * Math.PI) * 1.25;
       this.doorAnimVehicle.rig.doorPivot.rotation.y = swing;
+    } else if (this.doorAnimVehicle?.rig.doorPivot) {
+      this.doorAnimVehicle.rig.doorPivot.rotation.y = 0;
+    }
+
+    // Animate ejected NPC drivers tumbling out the car door & running safely away!
+    for (let i = this.ejectedDrivers.length - 1; i >= 0; i--) {
+      const ed = this.ejectedDrivers[i];
+      ed.life -= dt;
+      if (ed.life <= 0) {
+        this.scene.remove(ed.rig.root);
+        this.ejectedDrivers.splice(i, 1);
+        continue;
+      }
+      ed.x += ed.vx * dt;
+      ed.z += ed.vz * dt;
+      if (ed.y > 0.14 || ed.vy > 0) {
+        ed.vy -= 14 * dt;
+        ed.y = Math.max(0.14, ed.y + ed.vy * dt);
+        if (ed.y <= 0.14) ed.vy = 0;
+      }
+      if (ed.life > 3.6) {
+        // Brief tumble out the door onto pavement
+        ed.vx *= Math.max(0, 1 - dt * 2.2);
+        ed.vz *= Math.max(0, 1 - dt * 2.2);
+        ed.rig.root.rotation.z = Math.sin(ed.life * 8) * 0.65;
+        ed.rig.update(dt, this.elapsed, 'jump');
+      } else {
+        // Gets back up & sprints away!
+        ed.rig.root.rotation.z = 0;
+        const mag = Math.hypot(ed.vx, ed.vz);
+        if (mag < 3.6) {
+          ed.vx = Math.sin(ed.heading) * 4.4;
+          ed.vz = Math.cos(ed.heading) * 4.4;
+        }
+        ed.rig.update(dt, this.elapsed, 'run');
+      }
+      ed.rig.root.position.set(ed.x, ed.y, ed.z);
     }
 
     if (this.entryClipTimer > 0) this.entryClipTimer = Math.max(0, this.entryClipTimer - dt);
@@ -3076,6 +3301,17 @@ export class CityEngine {
   }
 
   private updateNpcs(dt: number) {
+    // Live AI cyclists pedaling along Sunset Boulevard!
+    for (const c of this.cyclists) {
+      c.pos += c.dir * c.speed * dt;
+      if (c.pos > 165) c.pos = -165;
+      if (c.pos < -165) c.pos = 165;
+      c.group.position.set(c.pos, 0, c.laneZ);
+      c.group.rotation.y = c.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+      c.wheels.forEach((w) => { w.rotation.x -= c.speed * dt * 2.4; });
+      c.rider.update(dt, this.elapsed, 'ride');
+    }
+
     const vx = this.activeVehicle ? this.activeVehicle.x : -9999;
     const vz = this.activeVehicle ? this.activeVehicle.z : -9999;
     for (const n of this.npcs) {
@@ -3346,18 +3582,22 @@ export class CityEngine {
     const px = this.inHeli ? this.heliX : this.activeVehicle ? this.activeVehicle.x : this.playerX;
     const pz = this.inHeli ? this.heliZ : this.activeVehicle ? this.activeVehicle.z : this.playerZ;
     const nearest = !this.activeVehicle && !this.inHeli ? this.findNearestVehicle(7.2) : null;
-    const nearestNpc = !this.activeVehicle && !this.inHeli && !this.activeSocialNpcId ? this.findNearestFemaleNpc(4.8) : null;
+    const nearTrafficIdx = !this.activeVehicle && !this.inHeli && !nearest ? this.findNearestTrafficIdx(7.4) : -1;
+    const nearTraffic = nearTrafficIdx >= 0 ? this.traffic[nearTrafficIdx] : null;
+    const nearestNpc = !this.activeVehicle && !this.inHeli && !nearest && !nearTraffic && !this.activeSocialNpcId ? this.findNearestFemaleNpc(4.8) : null;
     const nearHeli = !this.activeVehicle && !this.inHeli && Math.hypot(px - this.heliX, pz - this.heliZ) < 9 && this.heliY < 4;
 
+    // Immediately hide the upper GET IN/OUT prompt once inside a vehicle or helicopter!
     let promptText: string | null = null;
-    if (this.inHeli) promptText = 'E|GET OUT • Sky Chopper';
-    else if (this.activeVehicle) {
-      promptText = `E|${isBikeCategory(this.activeVehicle.spec.category) ? 'GET OFF' : 'GET OUT'} • ${this.activeVehicle.spec.name}`;
-    } else if (nearHeli) promptText = 'E|FLY • Sky Chopper';
-    else if (nearest) promptText = `E|${isBikeCategory(nearest.spec.category) ? 'GET ON' : 'GET IN'} • ${nearest.spec.name}`;
-    else if (nearestNpc) promptText = `E|TALK • ${nearestNpc.name}`;
-    else if (Math.hypot(px - -88, pz - -26) < 22) promptText = 'F|Auto Garage';
-    else if (Math.hypot(px - 88, pz - -24) < 20 && this.activeVehicle) promptText = 'F|Refuel & Repair';
+    if (!this.activeVehicle && !this.inHeli) {
+      if (nearHeli) promptText = 'E|FLY • Sky Chopper';
+      else if (nearest) promptText = `E|${isBikeCategory(nearest.spec.category) ? 'GET ON' : 'GET IN'} • ${nearest.spec.name}`;
+      else if (nearTraffic) promptText = `E|GET IN • ${nearTraffic.spec.name}`;
+      else if (nearestNpc) promptText = `E|TALK • ${nearestNpc.name}`;
+      else if (Math.hypot(px - -88, pz - -26) < 22) promptText = 'F|Auto Garage';
+    } else if (Math.hypot(px - 88, pz - -24) < 20 && this.activeVehicle) {
+      promptText = 'F|Refuel & Repair';
+    }
 
     const speedKmh = this.inHeli
       ? Math.round(Math.abs(this.heliSpeed) * 3.6)

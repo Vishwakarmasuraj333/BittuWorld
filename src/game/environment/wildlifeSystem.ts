@@ -52,9 +52,13 @@ export function createWildlifeSystem(): WildlifeSystem {
   const group = new THREE.Group();
   const birds: BirdActor[] = [];
 
-  const gullBodyMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.65 });
-  const gullWingMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.6, side: THREE.DoubleSide });
-  const parkWingMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.55, side: THREE.DoubleSide });
+  // Realistic natural bird flock: mostly Black, Charcoal & Gray, with just 2 crisp white accent birds!
+  const blackBodyMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.72 });
+  const blackWingMat = new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.68, side: THREE.DoubleSide });
+  const grayBodyMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.68 });
+  const grayWingMat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.64, side: THREE.DoubleSide });
+  const whiteBodyMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.62 });
+  const whiteWingMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.58, side: THREE.DoubleSide });
   const beakMat = new THREE.MeshBasicMaterial({ color: '#f59e0b' });
 
   const bodyGeo = new THREE.CapsuleGeometry(0.11, 0.34, 4, 8);
@@ -69,12 +73,15 @@ export function createWildlifeSystem(): WildlifeSystem {
 
   for (let i = 0; i < count; i++) {
     const isBeach = i < 11;
+    const isWhiteAccent = i === 2 || i === 9;
+    const isBlack = !isWhiteAccent && i % 2 === 0;
     const bird = new THREE.Group();
-    const body = new THREE.Mesh(bodyGeo, gullBodyMat);
+    const bMat = isWhiteAccent ? whiteBodyMat : isBlack ? blackBodyMat : grayBodyMat;
+    const wMat = isWhiteAccent ? whiteWingMat : isBlack ? blackWingMat : grayWingMat;
+    const body = new THREE.Mesh(bodyGeo, bMat);
     const beak = new THREE.Mesh(beakGeo, beakMat);
     beak.position.set(0, 0.01, -0.26);
 
-    const wMat = isBeach ? gullWingMat : parkWingMat;
     const leftWing = new THREE.Mesh(wingGeo, wMat);
     leftWing.position.set(-0.42, 0.04, 0);
     const rightWing = new THREE.Mesh(wingGeo, wMat);

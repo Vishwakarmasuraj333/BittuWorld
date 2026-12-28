@@ -13,6 +13,8 @@ export type VehicleCategory =
   | 'truck'
   | 'bus'
   | 'jeep'
+  | 'auto'
+  | 'cycle'
   | 'sport_bike'
   | 'race_bike'
   | 'street_bike'

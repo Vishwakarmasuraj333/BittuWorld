@@ -213,9 +213,123 @@ export function buildVehicleModel(
   const isTruck = spec.category === 'truck';
   const isBus = spec.category === 'bus';
   const isJeep = spec.category === 'jeep';
+  const isAuto = spec.category === 'auto';
+  const isCycle = spec.category === 'cycle';
   const isSuv = spec.category === 'suv' || spec.category === 'offroad';
 
-  if (isBus) {
+  if (isAuto) {
+    // Classic Green & Yellow 3-Wheel Indian Auto Rickshaw (open sides so driver is clearly visible!)
+    const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.72, 2.38), bodyMat);
+    lowerBody.position.set(0, 0.62, 0.14);
+    lowerBody.castShadow = true;
+    group.add(lowerBody);
+
+    const frontNose = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.68, 0.74), bodyMat);
+    frontNose.position.set(0, 0.62, -1.06);
+    frontNose.castShadow = true;
+    group.add(frontNose);
+
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.46, 0.22, 2.52), accentMat);
+    canopy.position.set(0, 1.72, 0.08);
+    canopy.castShadow = true;
+    group.add(canopy);
+
+    const canopyCap = new THREE.Mesh(new THREE.CylinderGeometry(0.73, 0.73, 2.48, 12, 1, false, 0, Math.PI), accentMat);
+    canopyCap.rotation.x = Math.PI / 2;
+    canopyCap.rotation.z = Math.PI / 2;
+    canopyCap.scale.set(1, 1, 0.24);
+    canopyCap.position.set(0, 1.78, 0.08);
+    group.add(canopyCap);
+
+    // Open-sided corner pillars & slanted front windshield
+    [[-0.66, -0.78], [0.66, -0.78], [-0.66, 1.24], [0.66, 1.24]].forEach(([px, pz]) => {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.96, 6), sharedInteriorMat);
+      post.position.set(px, 1.28, pz);
+      group.add(post);
+    });
+    const wGlass = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.64, 0.06), sharedGlassMat);
+    wGlass.position.set(0, 1.32, -0.88);
+    wGlass.rotation.x = -0.18;
+    group.add(wGlass);
+
+    // Front handlebars & driver seat
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.16, 0.56), sharedInteriorMat);
+    seat.position.set(0, 0.88, -0.02);
+    group.add(seat);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.62, 6), sharedChromeMat);
+    bar.rotation.z = Math.PI / 2;
+    bar.position.set(0, 1.06, -0.68);
+    group.add(bar);
+
+    // Iconic 3 wheels (1 front steerable + 2 rear!)
+    const fw = createAlloyWheel(0.28, 0.16);
+    fw.position.set(0, 0.28, -1.08);
+    group.add(fw);
+    wheels.push(fw);
+    frontPivots.push(fw);
+    [-0.68, 0.68].forEach((wx) => {
+      const rw = createAlloyWheel(0.28, 0.18);
+      rw.position.set(wx, 0.28, 0.86);
+      group.add(rw);
+      wheels.push(rw);
+    });
+
+    // Single round front headlight & twin red taillights
+    const hl = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.08, 12), hlMat);
+    hl.rotation.x = Math.PI / 2;
+    hl.position.set(0, 0.72, -1.45);
+    group.add(hl);
+    headlights.push(hl);
+    [-0.52, 0.52].forEach((x) => {
+      const bl = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.06), blMat);
+      bl.position.set(x, 0.66, 1.35);
+      group.add(bl);
+      brakelights.push(bl);
+    });
+  } else if (isCycle) {
+    // Lightweight realistic diamond-frame Road Bicycle with thin wheels, saddle & drop handlebars!
+    const wheelR = 0.36;
+    const makeThinWheel = (z: number) => {
+      const wg = new THREE.Group();
+      const tire = new THREE.Mesh(new THREE.TorusGeometry(wheelR, 0.032, 8, 24), sharedTireMat);
+      tire.rotation.y = Math.PI / 2;
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(wheelR - 0.025, 0.014, 6, 24), sharedChromeMat);
+      rim.rotation.y = Math.PI / 2;
+      wg.add(tire, rim);
+      for (let s = 0; s < 4; s++) {
+        const sp = new THREE.Mesh(new THREE.BoxGeometry(0.012, wheelR * 1.9, 0.012), sharedChromeMat);
+        sp.rotation.x = (s / 4) * Math.PI;
+        wg.add(sp);
+      }
+      wg.position.set(0, wheelR, z);
+      return wg;
+    };
+    const fw = makeThinWheel(-0.56);
+    const rw = makeThinWheel(0.56);
+    group.add(fw, rw);
+    wheels.push(fw, rw);
+    frontPivots.push(fw);
+
+    // Diamond steel tubes
+    const topTube = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.68, 6), bodyMat);
+    topTube.rotation.x = Math.PI / 2;
+    topTube.position.set(0, 0.78, -0.05);
+    const downTube = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.76, 6), bodyMat);
+    downTube.rotation.x = Math.PI / 4 + 0.1;
+    downTube.position.set(0, 0.58, -0.18);
+    const seatTube = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.6, 6), bodyMat);
+    seatTube.position.set(0, 0.64, 0.22);
+    seatTube.rotation.x = -0.18;
+    const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.56, 6), accentMat);
+    fork.position.set(0, 0.62, -0.46);
+    fork.rotation.x = -0.24;
+    const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 0.26), sharedInteriorMat);
+    saddle.position.set(0, 0.96, 0.26);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.52, 6), sharedChromeMat);
+    bar.rotation.z = Math.PI / 2;
+    bar.position.set(0, 0.94, -0.38);
+    group.add(topTube, downTube, seatTube, fork, saddle, bar);
+  } else if (isBus) {
     // Full-length sleek coastal City Bus with panoramic windows, LED route sign & AC rooftop pods!
     const body = new THREE.Mesh(new THREE.BoxGeometry(2.48, 2.55, 9.2), bodyMat);
     body.position.set(0, 1.72, 0);

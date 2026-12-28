@@ -210,7 +210,7 @@ export function MainMenu({
               <Shield className="h-3.5 w-3.5 text-blue-400" /> Police HQ
             </button>
             <button type="button" onClick={onGarage} className="gta-btn flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-[11px] font-bold text-[#F7FAFF]">
-              <Car className="h-3.5 w-3.5 text-[#00C875]" /> Vehicles (25)
+              <Car className="h-3.5 w-3.5 text-[#00C875]" /> Vehicles (27)
             </button>
             <button type="button" onClick={onMap} className="gta-btn flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-[11px] font-bold text-[#F7FAFF]">
               <MapIcon className="h-3.5 w-3.5 text-sky-300" /> World Map
