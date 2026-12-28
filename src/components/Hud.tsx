@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Car, CloudRain, DollarSign, Flag, Fuel, Heart, Map as MapIcon, Navigation, Pause, RotateCcw, ShieldAlert, Siren, Star, Sun } from 'lucide-react';
+import { Car, CloudRain, DollarSign, Flag, Fuel, Heart, LogOut, Map as MapIcon, Navigation, Pause, RotateCcw, ShieldAlert, Siren, Star, Sun } from 'lucide-react';
 import { LiveHudSnapshot } from '@/types/world';
 import { CITY_POIS, ROAD_COORDS } from '@/data/catalog';
 import { VirtualInputState } from '@/game/engine/CityEngine';
@@ -8,6 +8,7 @@ interface HudProps {
   hud: LiveHudSnapshot;
   showTouchControls: boolean;
   onPause: () => void;
+  onExitToMenu: () => void;
   onOpenMap: () => void;
   onOpenGarage: () => void;
   onOpenMissions: () => void;
@@ -21,6 +22,7 @@ export function Hud({
   hud,
   showTouchControls,
   onPause,
+  onExitToMenu,
   onOpenMap,
   onOpenGarage,
   onOpenMissions,
@@ -320,6 +322,15 @@ export function Hud({
             </button>
             <button type="button" onClick={onPause} title="Pause (Esc)" className="gta-btn flex h-9 w-9 items-center justify-center rounded-lg text-white">
               <Pause className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onExitToMenu}
+              title="Exit to Main Menu"
+              className="flex h-9 items-center gap-1 rounded-lg border border-rose-500/55 bg-rose-500/20 px-2.5 text-[11px] font-extrabold text-rose-200 transition hover:bg-rose-500 hover:text-white"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">EXIT</span>
             </button>
           </div>
         </div>

@@ -331,6 +331,10 @@ export default function App() {
           hud={hud}
           showTouchControls={store.settings.showTouchControls || isTouchDevice}
           onPause={() => engineRef.current?.setMode('paused')}
+          onExitToMenu={() => {
+            useCityStore.getState().markSaved();
+            engineRef.current?.setMode('menu');
+          }}
           onOpenMap={() => setModal('map')}
           onOpenGarage={() => setModal('garage')}
           onOpenMissions={() => setModal('missions')}
