@@ -4,19 +4,140 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#071426" />
+
+    <!-- Primary SEO -->
+    <title>BITTU WORLD — 3D Open World City Simulator</title>
+    <meta name="description" content="Explore a living 3D coastal open-world city with 27 vehicles, superbikes, Metro Bus, Trail Jeep 4x4, City Auto, Road Cycles, Sky Chopper, dynamic Day/Sunset/Night weather, Double Rainbow, Sakura parks, night Aurora & smart Police AI. Free browser game — playable on PC & mobile." />
+    <meta name="keywords" content="BITTU WORLD, 3D open world game, browser driving game, WebGL city simulator, Three.js game, auto rickshaw, supercars, mobile web game" />
+    <meta name="robots" content="index, follow" />
+
+    <!-- PWA / Installable App -->
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="BITTU WORLD" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icon.svg" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <title>BITTU WORLD — Open World City Simulator</title>
+
+    <!-- Open Graph / WhatsApp / Discord / Social Link Previews -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="BITTU WORLD" />
+    <meta property="og:title" content="BITTU WORLD — 3D Open World City Simulator" />
+    <meta property="og:description" content="Drive 27 vehicles (supercars, bikes, bus, jeep, auto, cycle) & fly the Sky Chopper in a living coastal 3D city with Day/Sunset/Night weather, Double Rainbow, Sakura trees & Aurora sky." />
+    <meta property="og:locale" content="en_IN" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="BITTU WORLD — 3D Open World City Simulator" />
+    <meta name="twitter:description" content="Free 3D coastal open-world browser game on PC & Mobile — 27 vehicles, dynamic weather, smart Police AI & installable PWA." />
+
+    <!-- Structured Data (Google Rich Search Result) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "VideoGame",
+        "name": "BITTU WORLD",
+        "description": "A living 3D coastal open-world city game built with Three.js & WebGL featuring 27 drivable vehicles, a flyable helicopter, dynamic Day/Sunset/Night weather, Double Rainbow, Sakura parks, night Aurora, social NPCs, and smart Police AI.",
+        "genre": ["Open World", "Driving", "Simulation"],
+        "applicationCategory": "Game",
+        "gamePlatform": "Web browser",
+        "operatingSystem": "Any (WebGL browser)",
+        "playMode": "SinglePlayer",
+        "inLanguage": "en",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "INR",
+          "availability": "https://schema.org/InStock"
+        }
+      }
+    </script>
+
+    <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Rajdhani:wght@600;700&display=swap" rel="stylesheet" />
+
+    <!-- Zero-Flash Instant First-Paint Splash (shows before JS bundle finishes!) -->
+    <style>
+      :root {
+        --safe-area-inset-top: env(safe-area-inset-top, 0px);
+        --safe-area-inset-right: env(safe-area-inset-right, 0px);
+        --safe-area-inset-bottom: env(safe-area-inset-bottom, 0px);
+        --safe-area-inset-left: env(safe-area-inset-left, 0px);
+      }
+      html, body, #root {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: #071426;
+        color: #f8fafc;
+      }
+      #bittu-boot {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        background: radial-gradient(circle at 50% 35%, #12345e 0%, #071426 65%, #030914 100%);
+        font-family: 'Rajdhani', system-ui, sans-serif;
+        z-index: 99;
+      }
+      #bittu-boot .bw-title {
+        font-size: clamp(2.6rem, 8vw, 4.4rem);
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        background: linear-gradient(90deg, #f8fafc 0%, #48d8ff 55%, #00c875 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      #bittu-boot .bw-bar {
+        width: min(320px, 72vw);
+        height: 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+        border: 1px solid rgba(72, 216, 255, 0.35);
+      }
+      #bittu-boot .bw-fill {
+        height: 100%;
+        width: 30%;
+        background: linear-gradient(90deg, #287bff, #48d8ff, #00c875);
+        animation: bwBoot 2.4s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+      }
+      @keyframes bwBoot {
+        from { width: 8%; }
+        to { width: 88%; }
+      }
+    </style>
+
+    <!-- Early preload of loading video on fast non-reduced-motion devices -->
+    <script>
+      (function () {
+        var net = navigator.connection;
+        var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (reduced || (net && (net.saveData || /2g|3g/.test(net.effectiveType || '')))) return;
+        var l = document.createElement('link');
+        l.rel = 'preload';
+        l.as = 'video';
+        l.href = '/loading-intro.mp4';
+        l.type = 'video/mp4';
+        document.head.appendChild(l);
+      })();
+    </script>
   </head>
   <body class="bg-slate-950 text-white antialiased overflow-hidden select-none">
-    <div id="root"></div>
+    <div id="root">
+      <div id="bittu-boot">
+        <div class="bw-title">BITTU WORLD</div>
+        <div class="bw-bar"><div class="bw-fill"></div></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

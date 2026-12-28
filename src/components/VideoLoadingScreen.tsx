@@ -10,6 +10,12 @@ interface VideoLoadingScreenProps {
 export function VideoLoadingScreen({ onComplete, durationMs = 5000 }: VideoLoadingScreenProps) {
   const [pct, setPct] = useState(0);
   const [muted, setMuted] = useState(true);
+  const [skipVideo] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const net = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    return Boolean(reduced || (net && (net.saveData || /2g|3g/.test(net.effectiveType || ''))));
+  });
   const videoRef = useRef<HTMLVideoElement>(null);
   const doneRef = useRef(false);
 
@@ -40,17 +46,20 @@ export function VideoLoadingScreen({ onComplete, durationMs = 5000 }: VideoLoadi
 
   return (
     <div className="fixed inset-0 z-[70] flex flex-col justify-between overflow-hidden bg-[#040b18]">
-      {/* Full-Width Full-Viewport Loading Video */}
-      <video
-        ref={videoRef}
-        src="/loading-intro.mp4"
-        autoPlay
-        muted={muted}
-        playsInline
-        loop
-        preload="auto"
-        className="absolute inset-0 h-full w-full object-cover"
-      />
+      {/* Full-Width Full-Viewport Loading Video (respects Data-Saver / Reduced-Motion / 2G-3G!) */}
+      {!skipVideo && (
+        <video
+          ref={videoRef}
+          src="/loading-intro.mp4"
+          autoPlay
+          muted={muted}
+          playsInline
+          loop
+          disablePictureInPicture
+          preload="auto"
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      )}
 
       {/* Subtle Cinematic Vignette */}
       <div
