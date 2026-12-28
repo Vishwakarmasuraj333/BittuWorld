@@ -683,9 +683,10 @@ export class CityEngine {
     v.rig.group.add(this.playerRig.root);
     this.playerRig.root.visible = true;
     if (isBike) {
-      this.playerRig.root.position.set(0, isCycle ? 0.64 : isScooter ? 0.50 : 0.62, isCycle ? 0.22 : isScooter ? 0.28 : 0.32);
+      // Positioned cleanly astride saddle so hands grip bike/scooter/cycle handlebars directly!
+      this.playerRig.root.position.set(0, isCycle ? 0.56 : isScooter ? 0.48 : 0.58, isCycle ? 0.16 : isScooter ? 0.14 : 0.18);
       this.playerRig.root.rotation.set(0, 0, 0);
-      this.playerRig.root.scale.setScalar(isCycle ? 0.88 : 0.92);
+      this.playerRig.root.scale.setScalar(isCycle ? 0.86 : 0.92);
     } else if (isAuto) {
       this.playerRig.root.position.set(0, 0.42, -0.04);
       this.playerRig.root.rotation.set(0, 0, 0);
@@ -1978,8 +1979,8 @@ export class CityEngine {
         shoeColor: '#f8fafc',
         role: 'Cyclist',
       }, true);
-      rider.root.position.set(0, 0.64, 0.22);
-      rider.root.scale.setScalar(0.88);
+      rider.root.position.set(0, 0.56, 0.16);
+      rider.root.scale.setScalar(0.86);
       cRig.group.add(rider.root);
       const dir: 1 | -1 = idx % 2 === 0 ? 1 : -1;
       const laneZ = dir > 0 ? 139.2 : 124.2;
@@ -1993,21 +1994,6 @@ export class CityEngine {
       const rig = buildVehicleModel(spec, false);
       rig.group.position.set(sp.x, 0, sp.z);
       rig.group.rotation.y = sp.h;
-
-      // Overhead glowing color-coded vehicle locator diamond marker above EVERY parked car, bike, bus & jeep!
-      const isBike = isBikeCategory(spec.category);
-      const markerColor =
-        isBike ? '#34d399'
-          : spec.category === 'bus' || spec.category === 'truck' ? '#fbbf24'
-            : spec.category === 'jeep' || spec.category === 'offroad' ? '#a3e635'
-              : '#38bdf8';
-      const marker = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.42, 0),
-        new THREE.MeshBasicMaterial({ color: markerColor })
-      );
-      marker.name = 'parkMarker';
-      marker.position.set(0, spec.height + 1.05, 0);
-      rig.group.add(marker);
 
       this.scene.add(rig.group);
       this.vehicles.push({
@@ -2462,7 +2448,7 @@ export class CityEngine {
       rm.metalness = 0.04 + this.roadWetness * 0.34;
     });
     this.rainPoints.visible = isRain;
-    this.dustMotes.visible = !isRain && !isFog;
+    this.dustMotes.visible = false;
 
     // Dispatch centralized day-phase & weather events cleanly on state transitions
     const dayPhase: 'day' | 'sunset' | 'night' = nightFactor > 0.55 ? 'night' : goldenFactor > 0.35 ? 'sunset' : 'day';

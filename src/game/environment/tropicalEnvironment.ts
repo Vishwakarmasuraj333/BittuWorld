@@ -765,31 +765,12 @@ export function createDiverseTreeManager(): DiverseTreeManager {
     swayingCrowns.push({ obj: crown, phase: Math.random() * Math.PI * 2, amp: 0.022 });
   };
 
-  const petalCount = 120;
-  const petalPos = new Float32Array(petalCount * 3);
-  for (let i = 0; i < petalCount; i++) {
-    const inPark = i < 80;
-    petalPos[i * 3] = inPark ? (Math.random() - 0.5) * 68 : (Math.random() - 0.5) * 140;
-    petalPos[i * 3 + 1] = 1.2 + Math.random() * 11;
-    petalPos[i * 3 + 2] = inPark ? (Math.random() - 0.5) * 68 : 118 + Math.random() * 26;
-  }
-  const petalGeo = new THREE.BufferGeometry();
-  petalGeo.setAttribute('position', new THREE.BufferAttribute(petalPos, 3));
-  const petalMat = new THREE.PointsMaterial({
-    color: '#fda4af',
-    size: 0.44,
-    transparent: true,
-    opacity: 0.88,
-  });
-  const petals = new THREE.Points(petalGeo, petalMat);
-  group.add(petals);
-
   return {
     group,
     addSakura,
     addPine,
     addLeafTree,
-    update(time, dt, nightGlow) {
+    update(time, _dt, nightGlow) {
       for (const s of swayingCrowns) {
         s.obj.rotation.z = Math.sin(time * 1.1 + s.phase) * s.amp;
         s.obj.rotation.x = Math.cos(time * 0.85 + s.phase) * (s.amp * 0.7);
@@ -799,15 +780,6 @@ export function createDiverseTreeManager(): DiverseTreeManager {
         const pulse = 0.66 + 0.34 * Math.sin(time * 3.4 + b.phase);
         b.mat.color.copy(b.base).multiplyScalar(pulse * glowMult);
       }
-      const attr = petalGeo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < petalCount; i++) {
-        let px = attr.getX(i) + Math.sin(time * 0.9 + i) * dt * 0.65;
-        let py = attr.getY(i) - dt * (0.55 + (i % 3) * 0.22);
-        if (py < 0.35) py = 10.5 + (i % 4) * 0.8;
-        if (px > 75) px = -75;
-        attr.setXY(i, px, py);
-      }
-      attr.needsUpdate = true;
     },
   };
 }

@@ -468,23 +468,24 @@ export function buildCharacterModel(spec: CharacterSpec, isNpc = false): PlayerR
         leftLeg.knee.rotation.x = lerp(leftLeg.knee.rotation.x, 0, dt * 10);
         rightLeg.knee.rotation.x = lerp(rightLeg.knee.rotation.x, 0, dt * 10);
       } else if (mode === 'ride') {
-        // Real motorcycle/scooter rider seated astride saddle, hands gripping handlebars, knees tucked!
-        body.position.y = -0.22;
-        chest.rotation.x = lerp(chest.rotation.x, 0.34, dt * 10);
-        head.rotation.x = lerp(head.rotation.x, -0.28, dt * 10);
+        // Real motorcycle/scooter/bicycle rider seated astride saddle, leaning forward with hands gripping handlebars tightly!
+        body.position.y = -0.26;
+        chest.rotation.x = lerp(chest.rotation.x, 0.42, dt * 10);
+        head.rotation.x = lerp(head.rotation.x, -0.34, dt * 10);
         head.rotation.y = lerp(head.rotation.y, 0, dt * 8);
-        leftLeg.hip.rotation.x = 1.18;
-        rightLeg.hip.rotation.x = 1.18;
-        leftLeg.hip.rotation.z = -0.22;
-        rightLeg.hip.rotation.z = 0.22;
-        leftLeg.knee.rotation.x = -1.42;
-        rightLeg.knee.rotation.x = -1.42;
-        leftArm.shoulder.rotation.x = 0.92;
-        rightArm.shoulder.rotation.x = 0.92;
-        leftArm.shoulder.rotation.z = -0.16;
-        rightArm.shoulder.rotation.z = 0.16;
-        leftArm.elbow.rotation.x = 0.42;
-        rightArm.elbow.rotation.x = 0.42;
+        leftLeg.hip.rotation.x = 1.24;
+        rightLeg.hip.rotation.x = 1.24;
+        leftLeg.hip.rotation.z = -0.18;
+        rightLeg.hip.rotation.z = 0.18;
+        leftLeg.knee.rotation.x = -1.48;
+        rightLeg.knee.rotation.x = -1.48;
+        // Hands reaching forward cleanly onto handlebar grips!
+        leftArm.shoulder.rotation.x = 1.12;
+        rightArm.shoulder.rotation.x = 1.12;
+        leftArm.shoulder.rotation.z = -0.06;
+        rightArm.shoulder.rotation.z = 0.06;
+        leftArm.elbow.rotation.x = 0.26;
+        rightArm.elbow.rotation.x = 0.26;
       } else if (mode === 'drive') {
         // Seated car driver inside cabin, hands raised holding steering wheel!
         body.position.y = -0.34;
