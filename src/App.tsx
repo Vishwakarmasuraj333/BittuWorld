@@ -202,6 +202,18 @@ export default function App() {
     engineRef.current?.setCash(store.cash);
   }, [store.cash]);
 
+  // Warn before accidentally closing/refreshing tab while actively playing!
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (modeRef.current === 'playing') {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
   const launchWithVideoLoading = (afterLoad: () => void) => {
     setModal(null);
     setPendingStartAction(() => afterLoad);

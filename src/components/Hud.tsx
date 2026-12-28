@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Car, CloudRain, DollarSign, Flag, Fuel, Heart, LogOut, Map as MapIcon, Navigation, Pause, RotateCcw, ShieldAlert, Siren, Star, Sun } from 'lucide-react';
 import { LiveHudSnapshot } from '@/types/world';
 import { CITY_POIS, ROAD_COORDS } from '@/data/catalog';
@@ -32,6 +32,7 @@ export function Hud({
   onVirtualInput,
 }: HudProps) {
   const miniRef = useRef<HTMLCanvasElement>(null);
+  const [confirmExit, setConfirmExit] = useState(false);
 
   useEffect(() => {
     const c = miniRef.current;
@@ -325,7 +326,7 @@ export function Hud({
             </button>
             <button
               type="button"
-              onClick={onExitToMenu}
+              onClick={() => setConfirmExit(true)}
               title="Exit to Main Menu"
               className="flex h-9 items-center gap-1 rounded-lg border border-rose-500/55 bg-rose-500/20 px-2.5 text-[11px] font-extrabold text-rose-200 transition hover:bg-rose-500 hover:text-white"
             >
@@ -540,6 +541,34 @@ export function Hud({
             >
               GAS
             </button>
+          </div>
+        </div>
+      )}
+      {/* Exit Confirmation Dialog so gameplay NEVER closes accidentally */}
+      {confirmExit && (
+        <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+          <div className="gta-glass w-full max-w-xs rounded-2xl border border-rose-400/50 p-5 text-center shadow-2xl">
+            <h3 className="font-display text-2xl font-bold text-white">Exit to Menu?</h3>
+            <p className="mt-1 text-xs text-slate-300">Progress saves automatically.</p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmExit(false)}
+                className="gta-btn-accent flex-1 rounded-xl py-2.5 text-xs font-extrabold"
+              >
+                KEEP PLAYING
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmExit(false);
+                  onExitToMenu();
+                }}
+                className="flex-1 rounded-xl border border-rose-500/60 bg-rose-500/25 py-2.5 text-xs font-extrabold text-rose-200 hover:bg-rose-500 hover:text-white"
+              >
+                EXIT
+              </button>
+            </div>
           </div>
         </div>
       )}
