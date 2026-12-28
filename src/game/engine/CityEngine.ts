@@ -282,6 +282,7 @@ export class CityEngine {
   private targetCamDistOffset = 0;
   private camHoldTimer = 0; // keeps camera where player aimed after dragging!
   private camModeIdx = 0;
+  private lastEnterExitMs = 0;
   private isDraggingCam = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -332,7 +333,7 @@ export class CityEngine {
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(58, w / h, 0.25, 620);
+    this.camera = new THREE.PerspectiveCamera(58, w / h, 0.25, 950);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setSize(w, h);
@@ -426,11 +427,11 @@ export class CityEngine {
     this.sunLight.shadow.bias = -0.0004;
     this.sunLight.shadow.normalBias = 0.04;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 400;
-    this.sunLight.shadow.camera.left = -130;
-    this.sunLight.shadow.camera.right = 130;
-    this.sunLight.shadow.camera.top = 130;
-    this.sunLight.shadow.camera.bottom = -130;
+    this.sunLight.shadow.camera.far = 520;
+    this.sunLight.shadow.camera.left = -185;
+    this.sunLight.shadow.camera.right = 185;
+    this.sunLight.shadow.camera.top = 185;
+    this.sunLight.shadow.camera.bottom = -185;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -748,25 +749,32 @@ export class CityEngine {
   }
 
   public toggleEnterExit() {
+    const now = performance.now();
+    if (now - this.lastEnterExitMs < 550) return;
     if (this.inHeli) {
+      this.lastEnterExitMs = now;
       this.exitHeli();
       return;
     }
     if (this.activeVehicle) {
+      this.lastEnterExitMs = now;
       this.exitVehicle();
       return;
     }
     if (Math.hypot(this.playerX - this.heliX, this.playerZ - this.heliZ) < 9 && this.heliY < 4) {
+      this.lastEnterExitMs = now;
       this.enterHeli();
       return;
     }
     const nearestCar = this.findNearestVehicle(7.2);
     if (nearestCar) {
+      this.lastEnterExitMs = now;
       this.enterVehicle(nearestCar);
       return;
     }
     const nearestNpc = this.findNearestFemaleNpc(4.8);
     if (nearestNpc) {
+      this.lastEnterExitMs = now;
       this.activeSocialNpcId = nearestNpc.id;
       this.cb.onOpenSocial(nearestNpc);
     }
@@ -949,6 +957,9 @@ export class CityEngine {
       roughnessMap: roadSetV.roughnessMap,
       roughness: 0.72,
       metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const roadMatH = new THREE.MeshStandardMaterial({
       map: roadSetH.map,
@@ -957,8 +968,18 @@ export class CityEngine {
       roughnessMap: roadSetH.roughnessMap,
       roughness: 0.72,
       metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
-    const crossMat = new THREE.MeshStandardMaterial({ map: crossTex, roughness: 0.68, metalness: 0.05 });
+    const crossMat = new THREE.MeshStandardMaterial({
+      map: crossTex,
+      roughness: 0.68,
+      metalness: 0.05,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
     this.roadMaterials.push(roadMatV, roadMatH, crossMat);
 
     // Vertical & Horizontal road segments
@@ -998,7 +1019,7 @@ export class CityEngine {
     // City blocks between roads (-88, 0, 88)
     const sidewalkSet = createSidewalkTextureSet();
     const grassTex = createGrassTex();
-    const modernColors = ['#3d4a5a', '#4f5d6b', '#5d534b', '#364152', '#4c5460', '#3a4a5e'];
+    const modernColors = ['#5c718a', '#68798a', '#7c7268', '#4f6278', '#657282', '#4e657d'];
     const decoPalettes = [
       { base: '#f7d1b0', trim: '#14b8a6' },
       { base: '#fde4c7', trim: '#f43f5e' },
@@ -1083,6 +1104,21 @@ export class CityEngine {
             );
             ac.position.set(wx + (idx % 2 === 0 ? -3 : 3), bh + 1.9, wz);
             this.scene.add(ac);
+
+            // Tall downtown skyscrapers get slender rooftop spire + glowing red aviation beacon!
+            if (isDowntown && bh > 42) {
+              const spire = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.12, 0.32, 11, 8),
+                new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.8, roughness: 0.25 })
+              );
+              spire.position.set(wx, bh + 6.4, wz);
+              const beacon = new THREE.Mesh(
+                new THREE.SphereGeometry(0.36, 8, 6),
+                new THREE.MeshBasicMaterial({ color: '#ef4444' })
+              );
+              beacon.position.set(wx, bh + 12.0, wz);
+              this.scene.add(spire, beacon);
+            }
 
             // Coastal storefront awnings raised clear of third-person camera + glowing marquee signs!
             if (isCoastalStrip && oz > 0) {
@@ -1926,7 +1962,11 @@ export class CityEngine {
 
   private onKeyDown = (e: KeyboardEvent) => {
     const k = e.key.toLowerCase();
+    // Ignore typing inside inputs and prevent key-hold auto-repeat from accidentally exiting vehicles!
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (k === 'escape') {
+      if (e.repeat) return;
       this.cb.onTogglePause();
       return;
     }
@@ -1934,6 +1974,7 @@ export class CityEngine {
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
     this.keys.add(k);
 
+    if (e.repeat) return;
     if (k === 'e') this.toggleEnterExit();
     else if (k === 'l') {
       this.headlightsOverride = this.headlightsOverride === null ? true : !this.headlightsOverride;
@@ -2146,8 +2187,8 @@ export class CityEngine {
 
     const fog = this.scene.fog as THREE.Fog;
     fog.color.copy(horizonColor);
-    fog.near = isFog ? 26 : isRain ? 50 : 92 + dayFactor * 48;
-    fog.far = isFog ? 120 : isRain ? 195 : 340 + dayFactor * 85;
+    fog.near = isFog ? 28 : isRain ? 65 : isCloudy ? 110 : 145 + dayFactor * 65;
+    fog.far = isFog ? 125 : isRain ? 225 : isCloudy ? 365 : 440 + dayFactor * 110;
 
     // Crisp sunlit daytime shadows vs warm golden directional light at sunset!
     this.sunLight.position.set(sunDir.x * 165, Math.max(20, sunDir.y * 165), sunDir.z * 165);
@@ -2169,7 +2210,7 @@ export class CityEngine {
     this.lampBulbs.forEach((m) => m.color.set(lightsOn ? '#fde047' : '#e2e8f0'));
     this.lampFlares.forEach((sp) => (sp.visible = lightsOn));
     this.windowMaterials.forEach((wm) => {
-      wm.emissiveIntensity = lightsOn ? 0.68 : 0.1;
+      wm.emissiveIntensity = lightsOn ? 0.78 : 0.16;
     });
     this.vehicles.forEach((v) => {
       v.rig.headlightCones.forEach((c) => (c.visible = lightsOn));
@@ -2251,6 +2292,7 @@ export class CityEngine {
   private loop = (ts: number) => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
+    try {
     const dt = Math.min((ts - this.lastTs) / 1000, 0.05);
     this.lastTs = ts;
     this.elapsed += dt;
@@ -2491,6 +2533,9 @@ export class CityEngine {
     if (this.hudTimer >= 0.07) {
       this.hudTimer = 0;
       this.emitHud();
+    }
+    } catch (err) {
+      console.warn('Frame recovered safely:', err);
     }
   };
 

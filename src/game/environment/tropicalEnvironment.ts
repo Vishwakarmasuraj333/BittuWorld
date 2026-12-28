@@ -138,7 +138,7 @@ export function createSkyDome(): SkySystem {
     `,
   });
 
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(460, 32, 20), mat);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(680, 32, 20), mat);
   mesh.frustumCulled = false;
 
   return {
