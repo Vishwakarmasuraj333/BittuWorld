@@ -111,14 +111,14 @@ export function MainMenu({
 
   return (
     <div className="fixed inset-0 z-30 flex flex-col justify-between bg-gradient-to-r from-[#071426]/65 via-[#0B1730]/18 to-[#071426]/20">
-      {/* Floating AAA Top Navigation Bar (rock-solid dark navy glass in bright daylight & night!) */}
+      {/* Floating AAA Top Navigation Bar (rock-solid dark navy glass + z-50 so mobile dropdown stays above hero card!) */}
       <header
         style={{
-          background: 'linear-gradient(180deg, rgba(6,16,32,0.96) 0%, rgba(10,24,48,0.92) 100%)',
-          borderBottom: '1px solid rgba(72,216,255,0.22)',
-          boxShadow: '0 8px 28px rgba(0,0,0,0.42)',
+          background: 'linear-gradient(180deg, rgba(6,16,32,0.97) 0%, rgba(10,24,48,0.94) 100%)',
+          borderBottom: '1px solid rgba(72,216,255,0.25)',
+          boxShadow: '0 8px 28px rgba(0,0,0,0.45)',
         }}
-        className="relative flex items-center justify-between gap-3 px-4 py-3 backdrop-blur-md sm:px-8"
+        className="relative z-50 flex items-center justify-between gap-3 px-4 py-3 backdrop-blur-md sm:px-8"
       >
         <BittuLogo compact />
 
@@ -130,7 +130,7 @@ export function MainMenu({
               type="button"
               onClick={item.onClick}
               style={{ color: item.active ? '#48D8FF' : '#F1F5F9' }}
-              className={`rounded-lg px-2.5 py-1.5 transition hover:bg-white/15 ${item.active ? 'bg-white/12 shadow-[inset_0_-2px_0_#48D8FF]' : ''
+              className={`rounded-lg px-2.5 py-1.5 transition-all duration-150 hover:-translate-y-0.5 hover:bg-white/15 active:scale-95 ${item.active ? 'bg-white/12 shadow-[inset_0_-2px_0_#48D8FF]' : ''
                 }`}
             >
               {item.label}
@@ -142,15 +142,18 @@ export function MainMenu({
         <button
           type="button"
           onClick={() => setMobileNavOpen((o) => !o)}
-          className="gta-btn flex h-9 w-9 items-center justify-center rounded-lg text-white lg:hidden"
+          className="gta-btn flex h-9 w-9 items-center justify-center rounded-lg text-white active:scale-95 lg:hidden"
           aria-label="Toggle Menu"
         >
           {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
         </button>
 
-        {/* Mobile Dropdown */}
+        {/* Mobile Dropdown (high z-60 so NEVER hidden behind hero card!) */}
         {mobileNavOpen && (
-          <div className="gta-glass absolute right-4 top-14 z-50 grid w-48 gap-1 rounded-xl border border-[#48D8FF]/30 p-2 lg:hidden">
+          <div
+            style={{ background: 'rgba(7, 20, 38, 0.99)' }}
+            className="absolute right-4 top-14 z-[60] grid w-52 gap-1 rounded-2xl border border-[#48D8FF]/55 p-2 shadow-[0_24px_56px_rgba(0,0,0,0.88)] lg:hidden"
+          >
             {navItems.map((item) => (
               <button
                 key={item.label}
@@ -159,7 +162,9 @@ export function MainMenu({
                   setMobileNavOpen(false);
                   item.onClick();
                 }}
-                className="rounded-lg px-3 py-2 text-left text-xs font-bold uppercase tracking-wider text-[#F7FAFF] hover:bg-white/10"
+                className={`rounded-xl px-3 py-2 text-left text-xs font-bold uppercase tracking-wider transition hover:bg-white/12 active:scale-95 ${
+                  item.active ? 'bg-[#48D8FF]/20 text-[#48D8FF]' : 'text-[#F7FAFF]'
+                }`}
               >
                 {item.label}
               </button>
@@ -215,6 +220,45 @@ export function MainMenu({
             <button type="button" onClick={onMap} className="gta-btn flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-[11px] font-bold text-[#F7FAFF]">
               <MapIcon className="h-3.5 w-3.5 text-sky-300" /> World Map
             </button>
+          </div>
+
+          {/* Mobile-only 1-Tap Time & Weather Switchers (visible on phones where right dashboard hides!) */}
+          <div className="space-y-1.5 border-t border-white/10 pt-3 md:hidden">
+            <div className="grid grid-cols-3 gap-1.5">
+              {([['Day', 13.5], ['Sunset', 17.65], ['Night', 22.5]] as const).map(([label, hr]) => {
+                const hrNum = Number(timeLabel.slice(0, 2));
+                const isActive =
+                  (label === 'Day' && hrNum >= 10 && hrNum < 16) ||
+                  (label === 'Sunset' && hrNum >= 16 && hrNum < 20) ||
+                  (label === 'Night' && (hrNum >= 20 || hrNum < 6));
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => onSetTimePreset(hr)}
+                    className={`rounded-lg border py-1.5 text-[10px] font-extrabold uppercase transition active:scale-95 ${
+                      isActive ? 'border-[#48D8FF] bg-[#48D8FF] text-[#071426]' : 'border-white/15 bg-white/5 text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {(['sunny', 'cloudy', 'rain', 'fog'] as const).map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  onClick={() => onSetWeather(w)}
+                  className={`rounded-md border py-1 text-[9px] font-extrabold uppercase transition active:scale-95 ${
+                    weather === w ? 'border-amber-300 bg-amber-300 text-[#071426]' : 'border-white/12 bg-white/5 text-slate-200'
+                  }`}
+                >
+                  {w}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Car, CloudRain, DollarSign, Flag, Fuel, Heart, LogOut, Map as MapIcon, Navigation, Pause, RotateCcw, ShieldAlert, Siren, Star, Sun } from 'lucide-react';
+import { Car, CloudRain, Crosshair, DollarSign, Flag, Fuel, Heart, LogOut, Map as MapIcon, Navigation, Pause, RotateCcw, ShieldAlert, Siren, Star, Sun } from 'lucide-react';
 import { LiveHudSnapshot } from '@/types/world';
 import { CITY_POIS, ROAD_COORDS } from '@/data/catalog';
 import { VirtualInputState } from '@/game/engine/CityEngine';
@@ -15,6 +15,8 @@ interface HudProps {
   onEnterExit: () => void;
   onResetVehicle: () => void;
   onRespawn: () => void;
+  onFire: () => void;
+  onCycleWeapon: () => void;
   onVirtualInput: (state: Partial<VirtualInputState>) => void;
 }
 
@@ -29,6 +31,8 @@ export function Hud({
   onEnterExit,
   onResetVehicle,
   onRespawn,
+  onFire,
+  onCycleWeapon,
   onVirtualInput,
 }: HudProps) {
   const miniRef = useRef<HTMLCanvasElement>(null);
@@ -328,10 +332,34 @@ export function Hud({
               type="button"
               onClick={() => setConfirmExit(true)}
               title="Exit to Main Menu"
-              className="flex h-9 items-center gap-1 rounded-lg border border-rose-500/55 bg-rose-500/20 px-2.5 text-[11px] font-extrabold text-rose-200 transition hover:bg-rose-500 hover:text-white"
+              className="flex h-9 items-center gap-1 rounded-lg border border-rose-400/80 bg-rose-600/90 px-2.5 text-[11px] font-extrabold text-white shadow-lg transition hover:-translate-y-0.5 hover:bg-rose-500 active:scale-95"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">EXIT</span>
+            </button>
+          </div>
+
+          {/* Sleek Weapon Switcher & Fire Pill (PC + Mobile!) */}
+          <div className="pointer-events-auto flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onCycleWeapon}
+              title="Switch Weapon (Q / 1-4)"
+              className="gta-glass flex h-8 items-center gap-1.5 rounded-lg border border-[#48D8FF]/45 px-2.5 text-[10px] font-extrabold tracking-wide text-white shadow-md transition hover:-translate-y-0.5 hover:border-[#48D8FF] active:scale-95"
+            >
+              <Crosshair className="h-3.5 w-3.5 text-[#48D8FF]" />
+              <span>{hud.weaponLabel}</span>
+              <span className="text-amber-300 tabular-nums">
+                {hud.reloading ? 'RLD' : hud.maxAmmo > 0 ? `${hud.ammo}/${hud.maxAmmo}` : '∞'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onFire}
+              title="Fire / Attack (Click or G)"
+              className="flex h-8 items-center gap-1 rounded-lg border border-amber-300/75 bg-amber-500/90 px-2.5 text-[10px] font-black text-slate-950 shadow-md transition hover:-translate-y-0.5 hover:bg-amber-400 active:scale-95"
+            >
+              FIRE
             </button>
           </div>
         </div>
@@ -401,16 +429,16 @@ export function Hud({
         })()}
       </div>
 
-      {/* Bottom Row: Circular Coastal Radar Minimap | Speedometer + Gear */}
-      <div className="flex items-end justify-between gap-3">
-        <div className="flex flex-col items-start gap-1.5">
-          <div className="relative h-32 w-32 rounded-full shadow-[0_8px_28px_rgba(0,0,0,0.65)] sm:h-36 sm:w-36">
+      {/* Bottom Row: Zero-Overlap Responsive Minimap | Speedometer + Gear */}
+      <div className="flex items-end justify-between gap-2">
+        <div className="flex flex-col items-start gap-1">
+          <div className="relative h-24 w-24 rounded-full shadow-[0_8px_24px_rgba(0,0,0,0.65)] sm:h-32 sm:w-32 md:h-36 md:w-36">
             <canvas ref={miniRef} width={152} height={152} className="h-full w-full rounded-full" />
-            <span className="absolute -top-1.5 left-1/2 -translate-x-1/2 rounded-full border border-amber-200/70 bg-slate-950/90 px-1.5 text-[10px] font-extrabold text-amber-200">
+            <span className="absolute -top-1.5 left-1/2 -translate-x-1/2 rounded-full border border-amber-200/70 bg-slate-950/90 px-1.5 text-[9px] font-extrabold text-amber-200">
               N
             </span>
           </div>
-          <div className="gta-glass flex w-36 flex-col gap-1 rounded-xl px-2.5 py-1.5 text-[10px] font-bold text-slate-200">
+          <div className="gta-glass flex w-28 flex-col gap-0.5 rounded-xl px-2 py-1 text-[9px] font-bold text-slate-200 sm:w-36 sm:px-2.5 sm:py-1.5 sm:text-[10px]">
             <div className="flex items-center justify-between gap-1">
               <span className="truncate">{hud.district}</span>
               <span className="text-amber-300">{hud.collectiblesFound}/{hud.collectiblesTotal}</span>
@@ -423,32 +451,32 @@ export function Hud({
 
         {/* Speedometer & Gear (when driving) */}
         {hud.inVehicle ? (
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={onResetVehicle}
-              className="pointer-events-auto gta-btn flex h-10 w-10 items-center justify-center rounded-xl text-slate-200"
+              className="pointer-events-auto gta-btn flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 active:scale-95 sm:h-10 sm:w-10"
               title="Reset Vehicle (R)"
             >
               <RotateCcw className="h-4 w-4" />
             </button>
-            <div className="gta-glass flex min-w-[148px] flex-col rounded-2xl px-4 py-2.5 text-right">
-              <div className="flex items-center justify-between gap-3 text-[10px] font-bold uppercase text-slate-400">
-                <span className="truncate">{hud.vehicleName}</span>
-                <span className="shrink-0 text-sky-300">{hud.cameraLabel} (C)</span>
+            <div className="gta-glass flex min-w-[116px] flex-col rounded-2xl px-3 py-2 text-right sm:min-w-[148px] sm:px-4 sm:py-2.5">
+              <div className="flex items-center justify-between gap-2 text-[9px] font-bold uppercase text-slate-400 sm:gap-3 sm:text-[10px]">
+                <span className="max-w-[68px] truncate sm:max-w-none">{hud.vehicleName}</span>
+                <span className="shrink-0 text-sky-300">{hud.cameraLabel}</span>
               </div>
-              <div className="mt-0.5 flex items-baseline justify-end gap-2">
-                <span className="font-display text-4xl font-bold leading-none text-white tabular-nums">
+              <div className="mt-0.5 flex items-baseline justify-end gap-1.5 sm:gap-2">
+                <span className="font-display text-3xl font-bold leading-none text-white tabular-nums sm:text-4xl">
                   {hud.speedKmh}
                 </span>
                 <div className="flex flex-col items-center">
-                  <span className="font-display text-sm font-bold leading-none text-amber-300">G{hud.gear}</span>
-                  <span className="text-[9px] font-bold text-slate-400">KM/H</span>
+                  <span className="font-display text-xs font-bold leading-none text-amber-300 sm:text-sm">G{hud.gear}</span>
+                  <span className="text-[8px] font-bold text-slate-400 sm:text-[9px]">KM/H</span>
                 </div>
               </div>
-              <div className="mt-1.5 space-y-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-bold text-slate-400">HP</span>
+              <div className="mt-1 space-y-1 sm:mt-1.5">
+                <div className="flex items-center gap-1">
+                  <span className="text-[8px] font-bold text-slate-400 sm:text-[9px]">HP</span>
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
                     <div
                       className={`h-full transition-all ${hud.vehicleHealth < 40 ? 'bg-rose-500' : 'bg-emerald-400'}`}
@@ -456,8 +484,8 @@ export function Hud({
                     />
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <Fuel className="h-3 w-3 text-sky-400" />
+                <div className="flex items-center gap-1">
+                  <Fuel className="h-2.5 w-2.5 text-sky-400 sm:h-3 sm:w-3" />
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
                     <div
                       className={`h-full transition-all ${hud.vehicleFuel < 20 ? 'bg-rose-500' : 'bg-sky-400'}`}
@@ -471,13 +499,12 @@ export function Hud({
         ) : null}
       </div>
 
-      {/* Responsive Mobile & Tablet Touch Controls (auto-shown on touch devices or toggled in Settings!) */}
+      {/* Zero-Overlap Mobile & Tablet Touch Controls (cleanly above minimap & speedometer!) */}
       {showTouchControls && (
         <div
-          className="pointer-events-auto touch-surface fixed bottom-40 left-3 right-3 flex items-end justify-between gap-2 sm:bottom-36 sm:left-4 sm:right-4"
-          style={{ paddingBottom: 'var(--safe-bottom)' }}
+          className="pointer-events-auto touch-surface fixed bottom-[152px] left-3 right-3 flex items-end justify-between gap-2 sm:bottom-[178px] sm:left-4 sm:right-4"
         >
-          <div className="flex gap-2">
+          <div className="flex gap-1.5 sm:gap-2">
             <button
               type="button"
               onPointerDown={() => onVirtualInput({ moveX: -1 })}
@@ -485,7 +512,7 @@ export function Hud({
               onPointerCancel={() => onVirtualInput({ moveX: 0 })}
               onPointerLeave={() => onVirtualInput({ moveX: 0 })}
               aria-label="Steer Left"
-              className="gta-glass touch-surface flex h-14 w-14 items-center justify-center rounded-2xl text-xl font-bold active:scale-95"
+              className="gta-glass touch-surface flex h-11 w-11 items-center justify-center rounded-xl text-base font-bold active:scale-95 sm:h-14 sm:w-14 sm:rounded-2xl sm:text-xl"
             >
               ◀
             </button>
@@ -496,12 +523,12 @@ export function Hud({
               onPointerCancel={() => onVirtualInput({ moveX: 0 })}
               onPointerLeave={() => onVirtualInput({ moveX: 0 })}
               aria-label="Steer Right"
-              className="gta-glass touch-surface flex h-14 w-14 items-center justify-center rounded-2xl text-xl font-bold active:scale-95"
+              className="gta-glass touch-surface flex h-11 w-11 items-center justify-center rounded-xl text-base font-bold active:scale-95 sm:h-14 sm:w-14 sm:rounded-2xl sm:text-xl"
             >
               ▶
             </button>
           </div>
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-1.5 sm:gap-2">
             {!hud.inVehicle && (
               <button
                 type="button"
@@ -509,7 +536,7 @@ export function Hud({
                 onPointerUp={() => onVirtualInput({ jump: false })}
                 onPointerCancel={() => onVirtualInput({ jump: false })}
                 onPointerLeave={() => onVirtualInput({ jump: false })}
-                className="gta-glass touch-surface flex h-12 w-12 items-center justify-center rounded-xl text-[10px] font-extrabold text-amber-300 active:scale-95"
+                className="gta-glass touch-surface flex h-11 w-11 items-center justify-center rounded-xl text-[9px] font-extrabold text-amber-300 active:scale-95 sm:h-12 sm:w-12 sm:text-[10px]"
               >
                 JUMP
               </button>
@@ -517,7 +544,7 @@ export function Hud({
             <button
               type="button"
               onClick={onEnterExit}
-              className="gta-btn-accent touch-surface flex h-14 w-14 items-center justify-center rounded-2xl text-[10px] font-extrabold active:scale-95"
+              className="gta-btn-accent touch-surface flex h-11 w-12 items-center justify-center rounded-xl text-[9px] font-extrabold active:scale-95 sm:h-14 sm:w-14 sm:rounded-2xl sm:text-[10px]"
             >
               {hud.inVehicle ? 'EXIT' : 'GET IN'}
             </button>
@@ -527,7 +554,7 @@ export function Hud({
               onPointerUp={() => onVirtualInput({ moveY: 0, handbrake: false })}
               onPointerCancel={() => onVirtualInput({ moveY: 0, handbrake: false })}
               onPointerLeave={() => onVirtualInput({ moveY: 0, handbrake: false })}
-              className="gta-glass touch-surface flex h-14 w-14 items-center justify-center rounded-2xl text-xs font-extrabold text-rose-300 active:scale-95"
+              className="gta-glass touch-surface flex h-11 w-11 items-center justify-center rounded-xl text-[10px] font-extrabold text-rose-300 active:scale-95 sm:h-14 sm:w-14 sm:rounded-2xl sm:text-xs"
             >
               BRK
             </button>
@@ -537,7 +564,7 @@ export function Hud({
               onPointerUp={() => onVirtualInput({ moveY: 0, sprint: false })}
               onPointerCancel={() => onVirtualInput({ moveY: 0, sprint: false })}
               onPointerLeave={() => onVirtualInput({ moveY: 0, sprint: false })}
-              className="gta-glass touch-surface flex h-14 w-16 items-center justify-center rounded-2xl text-xs font-extrabold text-emerald-300 active:scale-95"
+              className="gta-glass touch-surface flex h-11 w-12 items-center justify-center rounded-xl text-[10px] font-extrabold text-emerald-300 active:scale-95 sm:h-14 sm:w-16 sm:rounded-2xl sm:text-xs"
             >
               GAS
             </button>

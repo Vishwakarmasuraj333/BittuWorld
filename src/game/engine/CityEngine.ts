@@ -12,6 +12,7 @@ import {
   LiveHudSnapshot,
   MissionDef,
   VehicleSpec,
+  WeaponId,
   WeatherType,
 } from '@/types/world';
 import { FEMALE_NPCS } from '@/data/socialCatalog';
@@ -115,7 +116,17 @@ interface NpcActor {
   sidewalkCoord: number;
   pos: number;
   speed: number;
+  hp: number;
+  downTimer: number;
 }
+
+const WEAPON_DEFS: Record<WeaponId, { label: string; range: number; damage: number; maxAmmo: number; cooldown: number; color: string }> = {
+  fist: { label: 'FIST', range: 4.8, damage: 40, maxAmmo: 0, cooldown: 0.36, color: '#facc15' },
+  pistol: { label: 'PISTOL', range: 38, damage: 48, maxAmmo: 15, cooldown: 0.25, color: '#38bdf8' },
+  smg: { label: 'SMG', range: 32, damage: 28, maxAmmo: 30, cooldown: 0.11, color: '#fb923c' },
+  shotgun: { label: 'SHOTGUN', range: 22, damage: 95, maxAmmo: 6, cooldown: 0.58, color: '#ef4444' },
+};
+const WEAPON_ORDER: WeaponId[] = ['fist', 'pistol', 'smg', 'shotgun'];
 
 interface SmokeParticle {
   mesh: THREE.Mesh;
@@ -240,7 +251,19 @@ export class CityEngine {
   private ejectedDrivers: EjectedDriver[] = [];
   private seatedNpcs: PlayerRig[] = [];
   private femaleNpcs: Array<{ profile: FemaleNpcProfile; rig: PlayerRig; x: number; z: number; baseHeading: number; walkOffset: number }> = [];
-  private policeOfficers: Array<{ rig: PlayerRig; x: number; z: number; baseX: number; baseZ: number; phase: number; isFemale: boolean }> = [];
+  private policeOfficers: Array<{ rig: PlayerRig; x: number; z: number; baseX: number; baseZ: number; phase: number; isFemale: boolean; hp: number; downTimer: number }> = [];
+  // Weapon & combat state
+  private weapon: WeaponId = 'pistol';
+  private weaponAmmo: Record<WeaponId, number> = { fist: 0, pistol: 15, smg: 30, shotgun: 6 };
+  private fireCooldown = 0;
+  private reloadTimer = 0;
+  private kills = 0;
+  private tracers: Array<{ line: THREE.Line; life: number }> = [];
+  private muzzleFlash!: THREE.Mesh;
+  private muzzleTimer = 0;
+  private ptrDownTime = 0;
+  private ptrDownX = 0;
+  private ptrDownY = 0;
   private danceTiles: THREE.MeshBasicMaterial[] = [];
   private activeSocialNpcId: string | null = null;
   private jailState: JailState | null = null;
@@ -1883,7 +1906,7 @@ export class CityEngine {
       );
       rig.root.position.set(p.x, 0.14, p.z);
       this.scene.add(rig.root);
-      this.policeOfficers.push({ rig, x: p.x, z: p.z, baseX: p.x, baseZ: p.z, phase: idx * 1.4, isFemale: p.isFemale });
+      this.policeOfficers.push({ rig, x: p.x, z: p.z, baseX: p.x, baseZ: p.z, phase: idx * 1.4, isFemale: p.isFemale, hp: 100, downTimer: 0 });
     });
   }
 
@@ -2077,7 +2100,7 @@ export class CityEngine {
       }, true);
       rig.root.position.set(axis === 'x' ? pos : sw, 0.14, axis === 'z' ? pos : sw);
       this.scene.add(rig.root);
-      this.npcs.push({ rig, axis, dir, sidewalkCoord: sw, pos, speed: 1.7 + Math.random() * 1.4 });
+      this.npcs.push({ rig, axis, dir, sidewalkCoord: sw, pos, speed: 1.7 + Math.random() * 1.4, hp: 60, downTimer: 0 });
     }
   }
 
@@ -2128,6 +2151,12 @@ export class CityEngine {
     else if (k === 'r' && this.activeVehicle) this.resetVehicle();
     else if (k === 'm') this.cb.onOpenMap();
     else if (k === 'f') this.handleInteract();
+    else if (k === 'q') this.cycleWeapon();
+    else if (k === 'g' || k === 'x') this.fireWeapon();
+    else if (k === '1') this.selectWeapon('fist');
+    else if (k === '2') this.selectWeapon('pistol');
+    else if (k === '3') this.selectWeapon('smg');
+    else if (k === '4') this.selectWeapon('shotgun');
   };
 
   private onKeyUp = (e: KeyboardEvent) => {
@@ -2139,6 +2168,9 @@ export class CityEngine {
     this.isDraggingCam = true;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    this.ptrDownX = e.clientX;
+    this.ptrDownY = e.clientY;
+    this.ptrDownTime = performance.now();
     this.camHoldTimer = 1.9;
   };
 
@@ -2156,9 +2188,168 @@ export class CityEngine {
     this.camHoldTimer = 1.9;
   };
 
-  private onPointerUp = () => {
+  private onPointerUp = (e: PointerEvent) => {
+    if (this.mode === 'playing' && this.isDraggingCam) {
+      const moved = Math.hypot(e.clientX - this.ptrDownX, e.clientY - this.ptrDownY);
+      const heldMs = performance.now() - this.ptrDownTime;
+      if (moved < 6 && heldMs < 180 && e.pointerType === 'mouse' && e.button === 0) {
+        this.fireWeapon();
+      }
+    }
     this.isDraggingCam = false;
   };
+
+  public selectWeapon(id: WeaponId) {
+    this.weapon = id;
+    this.reloadTimer = 0;
+    this.showToast(`Weapon: ${WEAPON_DEFS[id].label}`, WEAPON_DEFS[id].color);
+    this.emitHud();
+  }
+
+  public cycleWeapon() {
+    const nextIdx = (WEAPON_ORDER.indexOf(this.weapon) + 1) % WEAPON_ORDER.length;
+    this.selectWeapon(WEAPON_ORDER[nextIdx]);
+  }
+
+  private playShotSound(kind: WeaponId) {
+    try {
+      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx || this.settings.muted) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = kind === 'fist' ? 'sine' : kind === 'shotgun' ? 'sawtooth' : 'square';
+      const now = ctx.currentTime;
+      osc.frequency.setValueAtTime(kind === 'fist' ? 140 : kind === 'shotgun' ? 190 : kind === 'smg' ? 420 : 340, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + (kind === 'shotgun' ? 0.16 : 0.08));
+      gain.gain.setValueAtTime(Math.min(0.28, this.settings.sfxVolume * 0.25), now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + (kind === 'shotgun' ? 0.17 : 0.09));
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.18);
+      window.setTimeout(() => ctx.close().catch(() => {}), 260);
+    } catch {
+      /* ignore Web Audio restrictions */
+    }
+  }
+
+  public fireWeapon() {
+    if (this.mode !== 'playing' || this.busted || this.jailState?.active || this.activeSocialNpcId) return;
+    if (this.fireCooldown > 0 || this.reloadTimer > 0) return;
+
+    const def = WEAPON_DEFS[this.weapon];
+    if (def.maxAmmo > 0) {
+      if (this.weaponAmmo[this.weapon] <= 0) {
+        this.reloadTimer = 1.0;
+        this.showToast(`Reloading ${def.label}...`, '#facc15');
+        return;
+      }
+      this.weaponAmmo[this.weapon]--;
+      if (this.weaponAmmo[this.weapon] === 0) {
+        this.reloadTimer = 1.05;
+        this.showToast(`Reloading ${def.label}...`, '#facc15');
+      }
+    }
+    this.fireCooldown = def.cooldown;
+    this.playShotSound(this.weapon);
+
+    const px = this.activeVehicle ? this.activeVehicle.x : this.playerX;
+    const pz = this.activeVehicle ? this.activeVehicle.z : this.playerZ;
+    const py = this.activeVehicle ? 1.35 : this.playerY + 1.25;
+    const h = this.activeVehicle ? this.activeVehicle.heading : this.playerHeading;
+    const fwdX = -Math.sin(h);
+    const fwdZ = -Math.cos(h);
+
+    let hitPolice: (typeof this.policeOfficers)[number] | null = null;
+    let hitNpc: NpcActor | null = null;
+    let bestScore = Infinity;
+
+    for (const o of this.policeOfficers) {
+      if (o.downTimer > 0) continue;
+      const dx = o.x - px;
+      const dz = o.z - pz;
+      const d = Math.hypot(dx, dz);
+      if (d > def.range) continue;
+      const dot = (dx / (d || 1)) * fwdX + (dz / (d || 1)) * fwdZ;
+      if (dot > 0.35 || d < 5.5) {
+        if (d < bestScore) { bestScore = d; hitPolice = o; hitNpc = null; }
+      }
+    }
+    for (const n of this.npcs) {
+      if (n.downTimer > 0) continue;
+      const nx = n.rig.root.position.x;
+      const nz = n.rig.root.position.z;
+      const dx = nx - px;
+      const dz = nz - pz;
+      const d = Math.hypot(dx, dz);
+      if (d > def.range) continue;
+      const dot = (dx / (d || 1)) * fwdX + (dz / (d || 1)) * fwdZ;
+      if (dot > 0.45 || d < 4.5) {
+        if (d < bestScore) { bestScore = d; hitNpc = n; hitPolice = null; }
+      }
+    }
+
+    const endX = hitPolice ? hitPolice.x : hitNpc ? hitNpc.rig.root.position.x : px + fwdX * def.range;
+    const endZ = hitPolice ? hitPolice.z : hitNpc ? hitNpc.rig.root.position.z : pz + fwdZ * def.range;
+    const endY = hitPolice || hitNpc ? 1.15 : py;
+
+    if (this.weapon !== 'fist') {
+      if (!this.muzzleFlash) {
+        this.muzzleFlash = new THREE.Mesh(
+          new THREE.SphereGeometry(0.24, 8, 6),
+          new THREE.MeshBasicMaterial({ color: '#fef08a' })
+        );
+        this.scene.add(this.muzzleFlash);
+      }
+      this.muzzleFlash.position.set(px + fwdX * 0.9, py, pz + fwdZ * 0.9);
+      this.muzzleFlash.visible = true;
+      this.muzzleTimer = 0.08;
+
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(px + fwdX * 0.85, py, pz + fwdZ * 0.85),
+        new THREE.Vector3(endX, endY, endZ),
+      ]);
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: def.color, transparent: true, opacity: 0.95 }));
+      this.scene.add(line);
+      this.tracers.push({ line, life: 0.14 });
+    }
+
+    if (hitPolice) {
+      hitPolice.hp -= def.damage;
+      this.spawnSmoke(hitPolice.x, 1.1, hitPolice.z, '#ef4444');
+      this.bustTimer = Math.max(0, this.bustTimer - 1.2);
+      if (hitPolice.hp <= 0) {
+        hitPolice.downTimer = 14;
+        hitPolice.rig.root.rotation.z = Math.PI / 2;
+        hitPolice.rig.root.position.y = 0.28;
+        this.kills++;
+        this.cash += 120;
+        this.cb.onCollect(`kill_pd_${Date.now()}`, 120);
+        this.showToast('Officer Eliminated • +$120', '#ef4444');
+        this.raiseWanted('Officer Down');
+      } else {
+        this.showToast(`Officer Hit (${Math.max(0, Math.round(hitPolice.hp))} HP)`, '#fb923c');
+        if (this.wantedLevel < 2) this.raiseWanted('Attacking Officer');
+      }
+    } else if (hitNpc) {
+      hitNpc.hp -= def.damage;
+      this.spawnSmoke(hitNpc.rig.root.position.x, 1.1, hitNpc.rig.root.position.z, '#f87171');
+      if (hitNpc.hp <= 0) {
+        hitNpc.downTimer = 12;
+        hitNpc.rig.root.rotation.z = Math.PI / 2;
+        hitNpc.rig.root.position.y = 0.28;
+        this.kills++;
+        this.cash += 60;
+        this.cb.onCollect(`kill_npc_${Date.now()}`, 60);
+        this.showToast('Target Eliminated • +$60', '#f59e0b');
+        this.raiseWanted('Public Disturbance');
+      }
+    } else if (this.weapon !== 'fist') {
+      this.spawnSmoke(endX, endY, endZ, '#fde047');
+    }
+    this.emitHud();
+  }
 
   private handleInteract() {
     const px = this.activeVehicle ? this.activeVehicle.x : this.playerX;
@@ -2705,8 +2896,42 @@ export class CityEngine {
       }
     }
 
-    // Animate uniformed male/female police officers on patrol
+    if (this.fireCooldown > 0) this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    if (this.reloadTimer > 0) {
+      this.reloadTimer -= dt;
+      if (this.reloadTimer <= 0) {
+        this.weaponAmmo[this.weapon] = WEAPON_DEFS[this.weapon].maxAmmo;
+        this.showToast(`${WEAPON_DEFS[this.weapon].label} Reloaded!`, '#22c55e');
+      }
+    }
+    if (this.muzzleTimer > 0) {
+      this.muzzleTimer -= dt;
+      if (this.muzzleTimer <= 0 && this.muzzleFlash) this.muzzleFlash.visible = false;
+    }
+    for (let i = this.tracers.length - 1; i >= 0; i--) {
+      const tr = this.tracers[i];
+      tr.life -= dt;
+      if (tr.life <= 0) {
+        this.scene.remove(tr.line);
+        tr.line.geometry.dispose();
+        (tr.line.material as THREE.Material).dispose();
+        this.tracers.splice(i, 1);
+      }
+    }
+
+    // Animate uniformed male/female police officers on patrol (+ eliminated respawn timer!)
     for (const o of this.policeOfficers) {
+      if (o.downTimer > 0) {
+        o.downTimer -= dt;
+        if (o.downTimer <= 0) {
+          o.hp = 100;
+          o.x = o.baseX;
+          o.z = o.baseZ;
+          o.rig.root.rotation.z = 0;
+          o.rig.root.position.set(o.x, 0.14, o.z);
+        }
+        continue;
+      }
       if (this.wantedLevel > 0 && !this.busted && Math.hypot(this.playerX - o.x, this.playerZ - o.z) < 42) {
         const dx = this.playerX - o.x;
         const dz = this.playerZ - o.z;
@@ -3349,6 +3574,15 @@ export class CityEngine {
     const vx = this.activeVehicle ? this.activeVehicle.x : -9999;
     const vz = this.activeVehicle ? this.activeVehicle.z : -9999;
     for (const n of this.npcs) {
+      if (n.downTimer > 0) {
+        n.downTimer -= dt;
+        if (n.downTimer <= 0) {
+          n.hp = 60;
+          n.rig.root.rotation.z = 0;
+          n.rig.root.position.y = 0.14;
+        }
+        continue;
+      }
       const nx = n.axis === 'x' ? n.pos : n.sidewalkCoord;
       const nz = n.axis === 'z' ? n.pos : n.sidewalkCoord;
       const playerCarNear = Math.hypot(nx - vx, nz - vz) < 10.5;
@@ -3714,6 +3948,12 @@ export class CityEngine {
       missionBanner: this.missionBanner,
       collectiblesFound: this.collectedIds.size,
       collectiblesTotal: COLLECTIBLE_SPOTS.length,
+      weapon: this.weapon,
+      weaponLabel: WEAPON_DEFS[this.weapon].label,
+      ammo: this.weaponAmmo[this.weapon],
+      maxAmmo: WEAPON_DEFS[this.weapon].maxAmmo,
+      reloading: this.reloadTimer > 0,
+      kills: this.kills,
       toast: this.toast,
       minimap: {
         playerX: px,

@@ -48,6 +48,12 @@ const INITIAL_HUD: LiveHudSnapshot = {
   missionBanner: null,
   collectiblesFound: 0,
   collectiblesTotal: COLLECTIBLE_SPOTS.length,
+  weapon: 'pistol',
+  weaponLabel: 'PISTOL',
+  ammo: 15,
+  maxAmmo: 15,
+  reloading: false,
+  kills: 0,
   toast: null,
   minimap: {
     playerX: -24,
@@ -352,6 +358,8 @@ export default function App() {
           onEnterExit={() => engineRef.current?.toggleEnterExit()}
           onResetVehicle={() => engineRef.current?.resetVehicle()}
           onRespawn={() => engineRef.current?.respawnPlayer()}
+          onFire={() => engineRef.current?.fireWeapon()}
+          onCycleWeapon={() => engineRef.current?.cycleWeapon()}
           onVirtualInput={(inp) => engineRef.current?.setVirtualInput(inp)}
         />
       )}

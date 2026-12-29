@@ -2,6 +2,8 @@ export type GameMode = 'menu' | 'playing' | 'paused';
 
 export type WeatherType = 'sunny' | 'cloudy' | 'rain' | 'fog';
 
+export type WeaponId = 'fist' | 'pistol' | 'smg' | 'shotgun';
+
 export type VehicleCategory =
   | 'sports'
   | 'supercar'
@@ -221,6 +223,12 @@ export interface LiveHudSnapshot {
   missionBanner: { title: string; subtitle: string; success: boolean } | null;
   collectiblesFound: number;
   collectiblesTotal: number;
+  weapon: WeaponId;
+  weaponLabel: string;
+  ammo: number;
+  maxAmmo: number;
+  reloading: boolean;
+  kills: number;
   toast: { id: number; text: string; color: string } | null;
   minimap: MinimapSnapshot;
 }
